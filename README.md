@@ -1,9 +1,9 @@
 # Deezer TUI for Windows
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)%20%7C%20Linux%20%7C%20macOS-0078D6.svg?logo=windows)](https://github.com/jvillanueva9426/deezer-tui)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)%20%7C%20Linux%20%7C%20macOS-0078D6.svg?logo=windows)](https://github.com/jvillanueva9426/deezer-tui-nfl)
 [![Rust](https://img.shields.io/badge/Rust-1.90%2B-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
-[![Installer](https://img.shields.io/badge/Installer-.MSI%20(WiX)-blueviolet.svg)](https://github.com/jvillanueva9426/deezer-tui/releases)
+[![Installer](https://img.shields.io/badge/Installer-.MSI%20(WiX)-blueviolet.svg)](https://github.com/jvillanueva9426/deezer-tui-nfl/releases)
 [![Upstream](https://img.shields.io/badge/Fork%20of-Tatayoyoh%2Fdeezer--tui-lightgrey.svg?logo=github)](https://github.com/Tatayoyoh/deezer-tui)
 
 <div align="center">
@@ -26,7 +26,7 @@
 ## Install on Windows
 
 ### Option 1: Windows Installer (`.msi`) — Recommended
-1. Download `deezer-tui-1.22.0-x64.msi` from the [Releases](https://github.com/jvillanueva9426/deezer-tui/releases) page.
+1. Download `deezer-tui-1.22.0-x64.msi` from the [Releases](https://github.com/jvillanueva9426/deezer-tui-nfl/releases) page.
 2. Double-click the `.msi` and follow the installer wizard.
 3. Launch **Deezer TUI** from the **Start Menu**, **Desktop shortcut**, or by running `deezer-tui` in **Windows Terminal** / **PowerShell**.
 
@@ -128,8 +128,8 @@ Theme selection
 
 ### Build the Executable
 ```powershell
-git clone https://github.com/jvillanueva9426/deezer-tui.git
-cd deezer-tui
+git clone https://github.com/jvillanueva9426/deezer-tui-nfl.git
+cd deezer-tui-nfl
 cargo build --release
 ```
 The compiled executable (with embedded icon and version metadata) is created at `target\release\deezer-tui.exe`.
