@@ -8,8 +8,11 @@ pub fn generate_completions(shell: &str) {
         "bash" => print_bash_completions(),
         "zsh" => print_zsh_completions(),
         "fish" => print_fish_completions(),
+        "powershell" | "pwsh" => print_powershell_completions(),
         _ => {
-            eprintln!("Unsupported shell: '{shell}'. Supported shells: bash, zsh, fish");
+            eprintln!(
+                "Unsupported shell: '{shell}'. Supported shells: bash, zsh, fish, powershell"
+            );
             std::process::exit(1);
         }
     }
@@ -107,6 +110,55 @@ complete -c deezer-tui -s h -l help -d "Show help message"
     let _ = io::stdout().write_all(script.as_bytes());
 }
 
+fn print_powershell_completions() {
+    let script = r#"Register-ArgumentCompleter -Native -CommandName deezer-tui -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $tokens = $commandAst.CommandElements
+    if ($tokens.Count -ge 2 -and $tokens[$tokens.Count - 2].Value -eq '--completions') {
+        @('bash', 'zsh', 'fish', 'powershell') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }
+        return
+    }
+    $options = @(
+        @('-p', 'Toggle play/pause'),
+        @('--toggle', 'Toggle play/pause'),
+        @('--play', 'Resume playback'),
+        @('--pause', 'Pause playback'),
+        @('--stop', 'Stop playback'),
+        @('-n', 'Skip to next track'),
+        @('--next', 'Skip to next track'),
+        @('-b', 'Go to previous track'),
+        @('--prev', 'Go to previous track'),
+        @('-s', 'Show current playback status'),
+        @('--status', 'Show current playback status'),
+        @('--json', 'Format status output as JSON'),
+        @('--volume', 'Set volume percentage (0-100)'),
+        @('--volume-up', 'Increase volume (default: 5%)'),
+        @('--volume-down', 'Decrease volume (default: 5%)'),
+        @('--seek', 'Seek to absolute position in seconds'),
+        @('--seek-forward', 'Seek forward by seconds'),
+        @('--seek-backward', 'Seek backward by seconds'),
+        @('--shuffle', 'Toggle shuffle mode'),
+        @('--repeat', 'Cycle repeat mode'),
+        @('--like', 'Add currently playing track to favorites'),
+        @('--dislike', 'Dislike currently playing track'),
+        @('--completions', 'Generate shell completions'),
+        @('-q', 'Stop the daemon'),
+        @('--quit', 'Stop the daemon'),
+        @('-v', 'Show version info'),
+        @('--version', 'Show version info'),
+        @('-h', 'Show help message'),
+        @('--help', 'Show help message')
+    )
+    $options | Where-Object { $_[0] -like "$wordToComplete*" } | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_[0], $_[0], 'ParameterValue', $_[1])
+    }
+}
+"#;
+    let _ = io::stdout().write_all(script.as_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +168,6 @@ mod tests {
         generate_completions("bash");
         generate_completions("zsh");
         generate_completions("fish");
+        generate_completions("powershell");
     }
 }

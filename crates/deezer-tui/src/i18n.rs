@@ -455,8 +455,8 @@ pub struct Strings {
     pub update_downloading: &'static str,
     pub update_failed: &'static str,
     pub update_restart_manually: &'static str,
-    // Only the installer prints it, left out of --no-default-features builds.
-    #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
+    // Only the Unix sudo installer prints it, left out of Windows and --no-default-features builds.
+    #[cfg_attr(not(all(feature = "self-update", unix)), allow(dead_code))]
     pub update_sudo_prompt: &'static str,
 }
 
@@ -2628,23 +2628,43 @@ pub fn current_locale() -> Locale {
     }
 }
 
-/// Detect the system locale from environment variables.
+#[cfg(windows)]
+fn windows_locale() -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+                              // SAFETY: `buf` has space for 85 UTF-16 code units, matching the length passed.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if len > 1 {
+        String::from_utf16(&buf[..(len as usize - 1)]).ok()
+    } else {
+        None
+    }
+}
+
+/// Detect the system locale from environment variables (and Windows user locale).
 /// Falls back to English if the language is not supported.
 pub fn detect_locale() -> Locale {
-    // Check in order: LANGUAGE, LC_ALL, LC_MESSAGES, LANG
+    // Check in order: LANGUAGE, LC_ALL, LC_MESSAGES, LANG, then Windows user locale
     let lang_str = std::env::var("LANGUAGE")
         .ok()
         .and_then(|v| v.split(':').next().map(String::from))
         .or_else(|| std::env::var("LC_ALL").ok())
         .or_else(|| std::env::var("LC_MESSAGES").ok())
-        .or_else(|| std::env::var("LANG").ok())
-        .unwrap_or_default();
+        .or_else(|| std::env::var("LANG").ok());
+
+    #[cfg(windows)]
+    let lang_str = lang_str.or_else(windows_locale);
+
+    let lang_str = lang_str.unwrap_or_default();
 
     // Parse: strip encoding (e.g., ".UTF-8"), take first 2 chars
     let code = lang_str.split('.').next().unwrap_or("");
     let lang = if code.len() >= 2 { &code[..2] } else { code };
 
-    match lang {
+    match lang.to_ascii_lowercase().as_str() {
         "fr" => Locale::French,
         "es" => Locale::Spanish,
         "pt" => Locale::Portuguese,

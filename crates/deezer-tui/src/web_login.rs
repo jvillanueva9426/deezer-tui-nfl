@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use anyhow::Context;
 use anyhow::Result;
 use tracing::{debug, info, warn};
@@ -109,7 +109,7 @@ fn parse_arl(input: &str) -> Option<String> {
 /// Generate a unique temp file path for receiving the ARL.
 fn temp_auth_file_path() -> PathBuf {
     let pid = std::process::id();
-    PathBuf::from(format!("/tmp/deezer-tui-auth-{pid}"))
+    std::env::temp_dir().join(format!("deezer-tui-auth-{pid}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -304,32 +304,132 @@ fn setup_uri_handler(_auth_file: &Path) -> Result<Option<String>> {
 #[cfg(target_os = "macos")]
 fn cleanup_uri_handler(_old_handler: Option<&str>) {}
 
-fn open_browser(url: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let browsers: &[&str] = &["open"];
-    #[cfg(not(target_os = "macos"))]
-    let browsers: &[&str] = &[
-        "xdg-open",
-        "firefox",
-        "chromium",
-        "chromium-browser",
-        "google-chrome",
-    ];
+#[cfg(target_os = "windows")]
+const WIN_REG_KEY: &str = r"HKCU\Software\Classes\deezer";
+#[cfg(target_os = "windows")]
+const WIN_REG_CMD_KEY: &str = r"HKCU\Software\Classes\deezer\shell\open\command";
 
-    for browser in browsers {
-        match Command::new(browser).arg(url).spawn() {
-            Ok(_) => {
-                debug!("Opened browser with {browser}");
-                return Ok(());
+#[cfg(target_os = "windows")]
+fn win_handler_script_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "deezer-tui-auth-handler-{}.cmd",
+        std::process::id()
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn query_win_reg_default(key: &str) -> Option<String> {
+    let output = Command::new("reg")
+        .args(["query", key, "/ve"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines() {
+        if let Some(idx) = line.find("REG_SZ") {
+            let val = line[idx + "REG_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
             }
-            Err(_) => continue,
+        } else if let Some(idx) = line.find("REG_EXPAND_SZ") {
+            let val = line[idx + "REG_EXPAND_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
         }
     }
+    None
+}
 
-    anyhow::bail!("No browser found")
+#[cfg(target_os = "windows")]
+fn setup_uri_handler(auth_file: &Path) -> Result<Option<String>> {
+    let old_handler = query_win_reg_default(WIN_REG_CMD_KEY);
+    debug!("Previous deezer:// handler (Windows): {:?}", old_handler);
+
+    let script_path = win_handler_script_path();
+    let script_content = format!(
+        "@echo off\r\nsetlocal\r\nset \"URL=%~1\"\r\necho %URL%>\"{}\"\r\n",
+        auth_file.display()
+    );
+    fs::write(&script_path, &script_content).context("Failed to write Windows handler script")?;
+
+    let cmd_value = format!("\"{}\" \"%1\"", script_path.display());
+
+    Command::new("reg")
+        .args(["add", WIN_REG_KEY, "/ve", "/d", "URL:Deezer Protocol", "/f"])
+        .output()
+        .context("Failed to register deezer:// protocol key")?;
+    Command::new("reg")
+        .args(["add", WIN_REG_KEY, "/v", "URL Protocol", "/d", "", "/f"])
+        .output()
+        .context("Failed to set URL Protocol value")?;
+    Command::new("reg")
+        .args(["add", WIN_REG_CMD_KEY, "/ve", "/d", &cmd_value, "/f"])
+        .output()
+        .context("Failed to set deezer:// open command")?;
+
+    debug!("Registered Windows deezer:// URI handler");
+    Ok(old_handler)
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_uri_handler(old_handler: Option<&str>) {
+    let _ = fs::remove_file(win_handler_script_path());
+
+    if let Some(handler) = old_handler {
+        let _ = Command::new("reg")
+            .args(["add", WIN_REG_CMD_KEY, "/ve", "/d", handler, "/f"])
+            .output();
+        debug!("Restored previous Windows deezer:// handler: {handler}");
+    } else {
+        let _ = Command::new("reg")
+            .args(["delete", WIN_REG_KEY, "/f"])
+            .output();
+        debug!("Removed temporary Windows deezer:// URI handler");
+    }
+}
+
+fn open_browser(url: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()?;
+        debug!("Opened browser with rundll32");
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let browsers: &[&str] = &["open"];
+        #[cfg(not(target_os = "macos"))]
+        let browsers: &[&str] = &[
+            "xdg-open",
+            "firefox",
+            "chromium",
+            "chromium-browser",
+            "google-chrome",
+        ];
+
+        for browser in browsers {
+            match Command::new(browser).arg(url).spawn() {
+                Ok(_) => {
+                    debug!("Opened browser with {browser}");
+                    return Ok(());
+                }
+                Err(_) => continue,
+            }
+        }
+
+        anyhow::bail!("No browser found")
+    }
 }
 
 /// Check if stdin has data available (non-blocking).
+#[cfg(unix)]
 fn stdin_has_data() -> bool {
     use std::os::unix::io::AsRawFd;
     let fd = io::stdin().as_raw_fd();
@@ -344,6 +444,7 @@ fn stdin_has_data() -> bool {
 /// Read available bytes from stdin without blocking.
 /// Uses raw `libc::read` to avoid interfering with Rust's internal stdin buffer,
 /// which would conflict with crossterm's event reader after we resume the TUI.
+#[cfg(unix)]
 fn read_stdin_nonblocking(buf: &mut Vec<u8>) -> usize {
     use std::os::unix::io::AsRawFd;
     let fd = io::stdin().as_raw_fd();
@@ -362,6 +463,7 @@ fn read_stdin_nonblocking(buf: &mut Vec<u8>) -> usize {
 ///
 /// Uses non-blocking stdin reads via `libc::poll`/`libc::read` to avoid spawning
 /// threads that would linger and steal input from crossterm after the TUI resumes.
+#[cfg(unix)]
 fn wait_for_arl(auth_file: &Path) -> Option<String> {
     let start = Instant::now();
     let mut stdin_buf = Vec::new();
@@ -405,6 +507,98 @@ fn wait_for_arl(auth_file: &Path) -> Option<String> {
         }
 
         std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Windows non-blocking wait for ARL from either the auth file (URI handler) or
+/// console input via crossterm (avoids spawning a blocking stdin thread that
+/// would steal input once the TUI resumes).
+#[cfg(windows)]
+fn wait_for_arl(auth_file: &Path) -> Option<String> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+
+    struct RawGuard;
+    impl Drop for RawGuard {
+        fn drop(&mut self) {
+            let _ = disable_raw_mode();
+        }
+    }
+
+    let _ = enable_raw_mode();
+    let _guard = RawGuard;
+
+    let start = Instant::now();
+    let mut line = String::new();
+
+    loop {
+        if start.elapsed() > TIMEOUT {
+            warn!("Browser login timed out after {:?}", TIMEOUT);
+            return None;
+        }
+
+        if auth_file.exists() {
+            if let Ok(content) = fs::read_to_string(auth_file) {
+                if let Some(arl) = parse_arl(&content) {
+                    debug!("ARL received via URI handler");
+                    return Some(arl);
+                }
+            }
+        }
+
+        if event::poll(POLL_INTERVAL).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
+                    KeyCode::Esc => return None,
+                    KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return None;
+                    }
+                    KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if let Ok(text) = cb.get_text() {
+                                let clean = text.trim();
+                                line.push_str(clean);
+                                print!("{clean}");
+                                let _ = io::stdout().flush();
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        print!("\r\n");
+                        let _ = io::stdout().flush();
+                        if line.trim().is_empty() {
+                            return None;
+                        }
+                        if let Some(arl) = parse_arl(&line) {
+                            debug!("ARL received via manual paste");
+                            return Some(arl);
+                        }
+                        line.clear();
+                        print!("  Invalid format. Paste the deezer://autolog/... URL: ");
+                        let _ = io::stdout().flush();
+                    }
+                    KeyCode::Backspace => {
+                        if line.pop().is_some() {
+                            print!("\x08 \x08");
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        line.push(c);
+                        print!("{c}");
+                        let _ = io::stdout().flush();
+                    }
+                    _ => {}
+                },
+                Ok(Event::Paste(text)) => {
+                    let clean = text.trim();
+                    line.push_str(clean);
+                    print!("{clean}");
+                    let _ = io::stdout().flush();
+                }
+                _ => {}
+            }
+        }
     }
 }
 

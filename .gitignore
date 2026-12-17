@@ -2,3 +2,7 @@ target
 NOTES.md
 assets/vhs
 .mcp.json
+installer/*.msi
+installer/*.wixobj
+installer/*.wixpdb
+installer/staging

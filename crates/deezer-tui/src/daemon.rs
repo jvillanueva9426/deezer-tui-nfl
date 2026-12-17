@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::io::BufReader;
-use tokio::net::UnixListener;
 use tracing::{debug, error, info, warn};
 
 use deezer_core::api::models::{
@@ -22,10 +21,10 @@ use deezer_core::Config;
 
 use crate::favorites_cache::FavoritesCache;
 use crate::i18n::t;
+use crate::ipc::{endpoint_display, IpcListener, IpcWriteHalf};
 use crate::protocol::{
-    pid_path, read_line, socket_path, ActiveTab, Command, DaemonSnapshot, ExploreCategory,
-    FavoritesCategory, GenreItem, MoodEntry, OfflineCategory, RadioItem, Screen, SearchCategory,
-    ServerMessage,
+    pid_path, read_line, ActiveTab, Command, DaemonSnapshot, ExploreCategory, FavoritesCategory,
+    GenreItem, MoodEntry, OfflineCategory, RadioItem, Screen, SearchCategory, ServerMessage,
 };
 use deezer_core::api::models::GenreDetail;
 
@@ -496,21 +495,15 @@ impl Daemon {
 
     /// Run the daemon: listen for client connections and process commands.
     pub async fn run(&mut self) -> Result<()> {
-        let sock_path = socket_path();
-
-        // Clean up stale socket
-        if sock_path.exists() {
-            let _ = std::fs::remove_file(&sock_path);
-        }
-        if let Some(parent) = sock_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let listener = UnixListener::bind(&sock_path)?;
-        info!(?sock_path, "Daemon listening");
+        let mut listener = IpcListener::bind()?;
+        let endpoint = endpoint_display();
+        info!(%endpoint, "Daemon listening");
 
         // Write PID file so the client can kill us during updates
         let pid_file = pid_path();
+        if let Some(parent) = pid_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let _ = std::fs::write(&pid_file, std::process::id().to_string());
 
         if self.is_offline {
@@ -532,11 +525,8 @@ impl Daemon {
         // Main daemon loop — supports multiple concurrent clients.
         // Each client has a spawned reader task that pushes commands into a channel.
         // Writers are kept in a shared map; snapshots are broadcast to all clients.
-        type ClientWriters = Arc<
-            tokio::sync::Mutex<
-                HashMap<u64, Arc<tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>>>,
-            >,
-        >;
+        type ClientWriters =
+            Arc<tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<IpcWriteHalf>>>>>;
         let clients: ClientWriters = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let mut next_client_id: u64 = 0;
         let (client_cmd_tx, mut client_cmd_rx) =
@@ -572,7 +562,7 @@ impl Daemon {
                 // Accept new client connection
                 accept_result = listener.accept() => {
                     match accept_result {
-                        Ok((stream, _addr)) => {
+                        Ok(stream) => {
                             let id = next_client_id;
                             next_client_id += 1;
                             info!(client_id = id, "Client connected");
@@ -677,7 +667,7 @@ impl Daemon {
         }
 
         // Cleanup
-        let _ = std::fs::remove_file(&sock_path);
+        listener.cleanup();
         let _ = std::fs::remove_file(&pid_file);
         info!("Daemon stopped");
         Ok(())
@@ -4465,7 +4455,7 @@ impl Daemon {
 
 /// Send a line-delimited JSON message over a write half.
 async fn send_line_writer<T: serde::Serialize>(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut IpcWriteHalf,
     msg: &T,
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -4479,9 +4469,7 @@ async fn send_line_writer<T: serde::Serialize>(
 /// Broadcast a snapshot to every connected client. Serializes once, writes to all.
 /// Dead clients (write errors) are removed from the map.
 async fn broadcast_snapshot(
-    clients: &Arc<
-        tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>>>>,
-    >,
+    clients: &Arc<tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<IpcWriteHalf>>>>>,
     snap: DaemonSnapshot,
 ) {
     let msg = ServerMessage::Snapshot(snap);
@@ -4493,10 +4481,7 @@ async fn broadcast_snapshot(
     let bytes = json.into_bytes();
 
     // Collect writers outside the map lock to avoid holding it during I/O.
-    let writers: Vec<(
-        u64,
-        Arc<tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>>,
-    )> = {
+    let writers: Vec<(u64, Arc<tokio::sync::Mutex<IpcWriteHalf>>)> = {
         let g = clients.lock().await;
         g.iter().map(|(k, v)| (*k, v.clone())).collect()
     };

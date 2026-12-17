@@ -3,6 +3,7 @@ mod completions;
 mod daemon;
 mod favorites_cache;
 mod i18n;
+mod ipc;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod protocol;
@@ -18,12 +19,14 @@ use std::fs;
 use anyhow::Result;
 use tracing_subscriber::EnvFilter;
 
-use crate::protocol::{send_line, socket_path, Command};
+use crate::ipc::IpcStream;
+use crate::protocol::{send_line, Command};
 use crate::terminal_text::sanitize;
 
 /// Initialize file-based logging (no-op if RUST_LOG is not set).
-fn init_logging(path: &str) {
+fn init_logging(filename: &str) {
     if std::env::var("RUST_LOG").is_ok() {
+        let path = std::env::temp_dir().join(filename);
         if let Ok(log_file) = fs::File::create(path) {
             let _ = tracing_subscriber::fmt()
                 .with_env_filter(EnvFilter::from_default_env())
@@ -61,7 +64,9 @@ fn print_help() {
     println!("      --repeat              Cycle repeat mode (off -> queue -> track)");
     println!("      --like                Add currently playing track to favorites");
     println!("      --dislike             Dislike currently playing track");
-    println!("      --completions <SHELL> Generate shell completions (bash, zsh, fish)");
+    println!(
+        "      --completions <SHELL> Generate shell completions (bash, zsh, fish, powershell)"
+    );
     println!("  -q, --quit                Stop the daemon");
     println!("  -v, --version             Show version info");
     println!("  -h, --help                Show this help message");
@@ -80,6 +85,9 @@ fn print_version() {
 }
 
 fn main() -> Result<()> {
+    // Clean up any leftover backup executable from a previous Windows self-update
+    self_update::cleanup_old_binary();
+
     // Initialize i18n: config override > system locale > English
     let config = deezer_core::Config::load();
     let locale = config
@@ -91,6 +99,16 @@ fn main() -> Result<()> {
 
     // Check for flags
     let args: Vec<String> = std::env::args().collect();
+
+    // Internal flag used on Windows to spawn the detached background daemon.
+    if args.iter().any(|a| a == "--daemon") {
+        init_logging("deezer-daemon.log");
+        let rt = build_daemon_runtime()?;
+        return rt.block_on(async {
+            let mut d = daemon::Daemon::new()?;
+            d.run().await
+        });
+    }
 
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print_help();
@@ -108,7 +126,9 @@ fn main() -> Result<()> {
             completions::generate_completions(shell);
             return Ok(());
         } else {
-            eprintln!("Error: --completions requires a shell argument (bash, zsh, fish)");
+            eprintln!(
+                "Error: --completions requires a shell argument (bash, zsh, fish, powershell)"
+            );
             std::process::exit(1);
         }
     }
@@ -287,24 +307,26 @@ fn main() -> Result<()> {
     let show_updated = args.iter().any(|a| a == "--updated");
 
     // Try to connect to an existing daemon
-    let sock_path = socket_path();
-    if try_connect_sync(&sock_path) {
+    if ipc::is_daemon_running() {
         // Daemon is running — launch as client
-        init_logging("/tmp/deezer-tui.log");
+        init_logging("deezer-tui.log");
         let rt = build_client_runtime()?;
         rt.block_on(async {
             let mut client = client::Client::connect().await?;
             client.run(show_updated).await
         })
     } else {
-        // No daemon running — fork: child becomes daemon, parent becomes client
+        // No daemon running — start background daemon, then attach as client
         #[cfg(unix)]
         {
             start_with_fork(show_updated)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            // On non-Unix, just run daemon in-process (no background support)
+            start_with_spawn(show_updated)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
             let rt = build_daemon_runtime()?;
             rt.block_on(async {
                 let mut d = daemon::Daemon::new()?;
@@ -336,15 +358,10 @@ fn build_daemon_runtime() -> Result<tokio::runtime::Runtime> {
 
 /// Fetch a single snapshot from the daemon (if alive).
 fn fetch_daemon_snapshot() -> Result<Option<crate::protocol::DaemonSnapshot>> {
-    let sock_path = socket_path();
-    if !sock_path.exists() {
-        return Ok(None);
-    }
-
     let rt = build_client_runtime()?;
     rt.block_on(async {
         use crate::protocol::read_line;
-        match tokio::net::UnixStream::connect(&sock_path).await {
+        match IpcStream::connect().await {
             Ok(stream) => {
                 let (read_half, _write_half) = stream.into_split();
                 let mut reader = tokio::io::BufReader::new(read_half);
@@ -453,19 +470,30 @@ fn handle_status(json: bool) -> Result<()> {
 
 /// Send a single command to the daemon and exit.
 fn send_command_to_daemon(cmd: Command) -> Result<()> {
-    let sock_path = socket_path();
-    if !sock_path.exists() {
-        eprintln!("deezer-tui: no daemon running");
-        return Ok(());
-    }
-
     let rt = build_client_runtime()?;
     rt.block_on(async {
-        match tokio::net::UnixStream::connect(&sock_path).await {
-            Ok(mut stream) => {
-                if let Err(e) = send_line(&mut stream, &cmd).await {
+        match IpcStream::connect().await {
+            Ok(stream) => {
+                let (read_half, mut write_half) = stream.into_split();
+                if let Err(e) = send_line(&mut write_half, &cmd).await {
                     eprintln!("deezer-tui: failed to send command: {e}");
+                    return Ok(());
                 }
+                // Wait briefly for the post-command snapshot so the daemon is
+                // guaranteed to have processed our command before we close the
+                // IPC stream (especially important on Windows Named Pipes).
+                let mut reader = tokio::io::BufReader::new(read_half);
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                    let _ = crate::protocol::read_line::<crate::protocol::ServerMessage, _>(
+                        &mut reader,
+                    )
+                    .await;
+                    let _ = crate::protocol::read_line::<crate::protocol::ServerMessage, _>(
+                        &mut reader,
+                    )
+                    .await;
+                })
+                .await;
             }
             Err(_) => {
                 eprintln!("deezer-tui: no daemon running");
@@ -477,16 +505,10 @@ fn send_command_to_daemon(cmd: Command) -> Result<()> {
 
 /// Handle `deezer-tui -q` / `--quit`: connect to daemon and send shutdown.
 fn handle_quit() -> Result<()> {
-    let sock_path = socket_path();
-    if !sock_path.exists() {
-        eprintln!("deezer-tui: no daemon running");
-        return Ok(());
-    }
-
     let rt = build_client_runtime()?;
     rt.block_on(async {
         use tokio::io::AsyncReadExt;
-        match tokio::net::UnixStream::connect(&sock_path).await {
+        match IpcStream::connect().await {
             Ok(mut stream) => {
                 if let Err(e) = send_line(&mut stream, &Command::Shutdown).await {
                     eprintln!("deezer-tui: failed to send shutdown: {e}");
@@ -514,31 +536,9 @@ fn handle_quit() -> Result<()> {
     })
 }
 
-/// Check if we can connect to the daemon socket (synchronous).
-fn try_connect_sync(sock_path: &std::path::Path) -> bool {
-    if !sock_path.exists() {
-        return false;
-    }
-    // Try a synchronous connect to check if daemon is alive
-    match std::os::unix::net::UnixStream::connect(sock_path) {
-        Ok(_stream) => {
-            // Connected — daemon is alive.
-            // Drop the stream immediately (we'll reconnect async).
-            true
-        }
-        Err(_) => {
-            // Stale socket file — clean up
-            let _ = std::fs::remove_file(sock_path);
-            false
-        }
-    }
-}
-
 /// Fork: child becomes daemon, parent waits then launches as client.
 #[cfg(unix)]
 fn start_with_fork(show_updated: bool) -> Result<()> {
-    let sock_path = socket_path();
-
     match unsafe { libc::fork() } {
         -1 => {
             anyhow::bail!("fork() failed");
@@ -557,7 +557,7 @@ fn start_with_fork(show_updated: bool) -> Result<()> {
             }
 
             // Initialize daemon logging to its own file (after fork)
-            init_logging("/tmp/deezer-daemon.log");
+            init_logging("deezer-daemon.log");
 
             // Build tokio runtime AFTER fork (no inherited threads)
             let rt = build_daemon_runtime()?;
@@ -578,17 +578,17 @@ fn start_with_fork(show_updated: bool) -> Result<()> {
         }
         _child_pid => {
             // === PARENT: wait for daemon socket, then run as client ===
-            init_logging("/tmp/deezer-tui.log");
+            init_logging("deezer-tui.log");
 
             // Wait for the daemon to start listening (up to 3 seconds)
             for _ in 0..60 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                if sock_path.exists() && try_connect_sync(&sock_path) {
+                if ipc::is_daemon_running() {
                     break;
                 }
             }
 
-            if !try_connect_sync(&sock_path) {
+            if !ipc::is_daemon_running() {
                 anyhow::bail!("Daemon failed to start (socket not available)");
             }
 
@@ -600,6 +600,46 @@ fn start_with_fork(show_updated: bool) -> Result<()> {
             })
         }
     }
+}
+
+/// Spawn a detached background daemon process on Windows, wait for its Named
+/// Pipe to become ready, then launch as the interactive TUI client.
+#[cfg(windows)]
+fn start_with_spawn(show_updated: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command as ProcessCommand, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    init_logging("deezer-tui.log");
+
+    let exe = std::env::current_exe()?;
+    ProcessCommand::new(exe)
+        .arg("--daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .spawn()?;
+
+    // Wait for the daemon Named Pipe to start accepting connections (up to 3s)
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if ipc::is_daemon_running() {
+            break;
+        }
+    }
+
+    if !ipc::is_daemon_running() {
+        anyhow::bail!("Daemon failed to start (named pipe not available)");
+    }
+
+    let rt = build_client_runtime()?;
+    rt.block_on(async {
+        let mut client = client::Client::connect().await?;
+        client.run(show_updated).await
+    })
 }
 
 #[cfg(test)]

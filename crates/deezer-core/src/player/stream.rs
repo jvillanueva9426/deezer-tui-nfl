@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -155,10 +156,10 @@ struct StreamState {
     error: Option<String>,
 }
 
-/// Create a file in the cache directory and unlink it straight away: it has no
-/// name, and the system frees it when the stream is dropped, even if the
-/// daemon crashes. The cache directory is used rather than `/tmp`, which is
-/// often a RAM-backed tmpfs.
+/// Create an anonymous file in the cache directory whose storage is freed by
+/// the OS as soon as the handle is closed, even if the daemon crashes. The
+/// cache directory is used rather than `/tmp`, which is often a RAM-backed
+/// tmpfs.
 fn anonymous_cache_file() -> io::Result<File> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = Config::cache_dir().unwrap_or_else(std::env::temp_dir);
@@ -168,13 +169,90 @@ fn anonymous_cache_file() -> io::Result<File> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(file)
+    #[cfg(unix)]
+    {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        std::fs::remove_file(&path)?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
+    }
+}
+
+/// Write all of `buf` at `offset` without relying on a shared file cursor.
+fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        file.write_all_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut remaining = buf;
+        let mut pos = offset;
+        while !remaining.is_empty() {
+            match file.seek_write(remaining, pos) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    remaining = &remaining[n..];
+                    pos += n as u64;
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fill `buf` starting at `offset` without relying on a shared file cursor.
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        file.read_exact_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut remaining = buf;
+        let mut pos = offset;
+        while !remaining.is_empty() {
+            match file.seek_read(remaining, pos) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    let tmp = remaining;
+                    remaining = &mut tmp[n..];
+                    pos += n as u64;
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StreamBuffer {
@@ -195,7 +273,7 @@ impl StreamBuffer {
     fn append(&self, bytes: &[u8]) -> io::Result<usize> {
         // Only this (single) writer moves `len`, so it cannot change under us.
         let offset = self.len();
-        self.file.write_all_at(bytes, offset)?;
+        write_all_at(&self.file, bytes, offset)?;
         let len = {
             let mut st = self.state.lock().unwrap();
             st.len = offset + bytes.len() as u64;
@@ -305,7 +383,7 @@ impl Read for StreamReader {
             }
         };
         // Below `len`, the file is complete and never rewritten.
-        self.buf.file.read_exact_at(&mut out[..n], self.pos)?;
+        read_exact_at(&self.buf.file, &mut out[..n], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }

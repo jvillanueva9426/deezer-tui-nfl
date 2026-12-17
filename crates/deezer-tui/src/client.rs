@@ -20,7 +20,6 @@ use ratatui::Terminal;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use tokio::io::BufReader;
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tracing::debug;
 
@@ -33,15 +32,16 @@ use deezer_core::player::eq::{EqPreset, EqSettings, EQ_BAND_COUNT};
 use deezer_core::player::state::{PlaybackStatus, RepeatMode};
 
 use crate::i18n::{self, t, Locale};
+use crate::ipc::{self, IpcStream, IpcWriteHalf};
 use crate::release_notes::{self, NoteLine};
 use crate::self_update;
 use deezer_core::offline::OfflineTrack;
 
 pub use crate::protocol::PlaylistSort;
 use crate::protocol::{
-    pid_path, read_line, socket_path, ActiveTab, Command, DaemonSnapshot, ExploreCategory,
-    FavoritesCategory, GenreDetailSubTab, GenreItem, MoodEntry, NavOverlay, OfflineCategory,
-    PageMemory, RadioItem, Screen, SearchCategory, ServerMessage, ViewMemory,
+    pid_path, read_line, ActiveTab, Command, DaemonSnapshot, ExploreCategory, FavoritesCategory,
+    GenreDetailSubTab, GenreItem, MoodEntry, NavOverlay, OfflineCategory, PageMemory, RadioItem,
+    Screen, SearchCategory, ServerMessage, ViewMemory,
 };
 use crate::terminal_text::sanitize;
 use crate::theme::{Theme, ThemeId};
@@ -1982,7 +1982,7 @@ pub struct Client {
     /// stream. Reading to completion in its own task and forwarding results
     /// over this channel avoids that entirely.
     server_rx: mpsc::UnboundedReceiver<io::Result<ServerMessage>>,
-    writer: tokio::net::unix::OwnedWriteHalf,
+    writer: IpcWriteHalf,
     picker: Picker,
     image_tx: mpsc::UnboundedSender<(String, image::DynamicImage)>,
     image_rx: mpsc::UnboundedReceiver<(String, image::DynamicImage)>,
@@ -2031,8 +2031,7 @@ pub fn restore_terminal() {
 
 impl Client {
     pub async fn connect() -> Result<Self> {
-        let path = socket_path();
-        let stream = UnixStream::connect(&path).await?;
+        let stream = IpcStream::connect().await?;
         let (read_half, write_half) = stream.into_split();
 
         // Detect terminal graphics protocol (must happen before alternate screen)
@@ -2663,7 +2662,6 @@ impl Client {
         }
 
         // Ctrl+Z: detach (daemon keeps playing)
-        #[cfg(unix)]
         if matches!(key.code, KeyCode::Char('z') | KeyCode::Char('Z'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
@@ -5931,9 +5929,8 @@ enum KeyAction {
 // ── Update check & install ──────────────────────────────────────────
 
 /// Wait for the daemon to fully exit before launching the new binary.
-/// Sends SIGTERM if the daemon is still alive after a grace period.
+/// Sends SIGTERM / taskkill if the daemon is still alive after a grace period.
 async fn wait_for_daemon_exit() {
-    let sock = socket_path();
     let pid_file = pid_path();
 
     // Read daemon PID for fallback kill
@@ -5941,10 +5938,11 @@ async fn wait_for_daemon_exit() {
         .ok()
         .and_then(|s| s.trim().parse().ok());
 
-    // Poll until socket disappears (daemon cleaned up) — up to 3 seconds
+    // Poll until daemon IPC endpoint disappears — up to 3 seconds
     for i in 0..30 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if !sock.exists() {
+        if !ipc::is_daemon_running() {
+            let _ = std::fs::remove_file(&pid_file);
             return; // daemon exited cleanly
         }
         // After 1s with no clean exit, send SIGTERM to be sure
@@ -5954,14 +5952,27 @@ async fn wait_for_daemon_exit() {
                 unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
             }
         }
+        #[cfg(not(unix))]
+        let _ = i;
     }
 
-    // Last resort: SIGKILL and remove stale files manually
-    #[cfg(unix)]
+    // Last resort: force-kill and remove stale files manually
     if let Some(pid) = daemon_pid {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
     }
-    let _ = std::fs::remove_file(&sock);
+    ipc::cleanup_stale();
     let _ = std::fs::remove_file(&pid_file);
 }
 
@@ -6194,7 +6205,7 @@ mod tests {
 
     /// A client wired to a dead socket, for driving key/click handling.
     fn test_client(snapshot: &DaemonSnapshot) -> Client {
-        let (socket, _peer) = UnixStream::pair().unwrap();
+        let (socket, _peer) = IpcStream::test_pair().unwrap();
         let (_, writer) = socket.into_split();
         let (_, server_rx) = mpsc::unbounded_channel();
         let (image_tx, image_rx) = mpsc::unbounded_channel();

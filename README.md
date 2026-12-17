@@ -2,7 +2,7 @@
 
 [![CircleCI](https://dl.circleci.com/status-badge/img/gh/Tatayoyoh/deezer-tui/tree/main.svg?style=shield)](https://dl.circleci.com/status-badge/redirect/gh/Tatayoyoh/deezer-tui/tree/main)
 [![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20WSL2-blue.svg)]()
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)]()
 [![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![Claude](https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff)](#)
 
@@ -49,7 +49,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ✅ Auto update<br>
 ✅ MPRIS support for Linux desktop environments : play/next track/previous track<br>
 ✅ CLI controls & status line integration (`--status`, `--json`, `--volume`, etc.) for tmux, Waybar, Polybar, and scripts<br>
-✅ Shell completions generator for Bash, Zsh, and Fish (`--completions <shell>`)<br>
+✅ Shell completions generator for Bash, Zsh, Fish, and PowerShell (`--completions <shell>`)<br>
 ✅ Dynamic terminal window/tab title<br>
 ✅ 10-band biquad Equalizer<br>
 ✅ HTTP and SOCKS5 proxies (`HTTPS_PROXY`, `ALL_PROXY`)<br>
@@ -83,6 +83,7 @@ Theme selection
 
 ## Build on your system
 
+### Linux
 First install
 ```bash
 sudo apt install pkg-config
@@ -94,6 +95,22 @@ source ~/.bashrc
 Build
 ```bash
 cargo build --release
+```
+
+### Windows (native)
+Requires [Rust](https://rustup.rs/) (`x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools.
+
+```powershell
+cargo build --release
+```
+
+The compiled executable is generated at `target\release\deezer-tui.exe` (with embedded icon and native WASAPI audio + Windows Named Pipes background daemon).
+
+To build the `.msi` installer (using WiX Toolset v3.14):
+```powershell
+cd installer
+candle -arch x64 "-dExePath=..\target\release\deezer-tui.exe" -out deezer-tui.wixobj deezer-tui.wxs
+light -ext WixUIExtension -cultures:es-es -out deezer-tui-1.22.0-x64.msi deezer-tui.wixobj
 ```
 
 Tests, development builds and live checks: [docs/TESTING.md](docs/TESTING.md).

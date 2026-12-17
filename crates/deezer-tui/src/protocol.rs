@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use deezer_core::api::models::{
     AlbumData, AlbumDetail, ArtistDetail, ArtistSubTab, AudioQuality, DisplayItem, GenreDetail,
@@ -715,22 +714,18 @@ impl Default for DaemonSnapshot {
     }
 }
 
-/// Get the Unix socket path for daemon IPC.
-pub fn socket_path() -> PathBuf {
-    deezer_core::Config::dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("daemon.sock")
-}
-
 /// Get the PID file path for the daemon process.
 pub fn pid_path() -> PathBuf {
     deezer_core::Config::dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .unwrap_or_else(std::env::temp_dir)
         .join("daemon.pid")
 }
 
-/// Send a line-delimited JSON message over a Unix stream.
-pub async fn send_line<T: Serialize>(stream: &mut UnixStream, msg: &T) -> std::io::Result<()> {
+/// Send a line-delimited JSON message over an async writer.
+pub async fn send_line<T: Serialize, W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    msg: &T,
+) -> std::io::Result<()> {
     let mut json = serde_json::to_string(msg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     json.push('\n');

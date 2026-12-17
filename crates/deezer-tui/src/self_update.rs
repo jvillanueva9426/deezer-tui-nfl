@@ -9,6 +9,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+/// Remove any `.old` executable left behind after a Windows self-update.
+pub fn cleanup_old_binary() {
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let mut old = exe.into_os_string();
+        old.push(".old");
+        let _ = std::fs::remove_file(PathBuf::from(old));
+    }
+}
+
 /// Whether to look for a newer release at startup.
 pub fn enabled(skip_update_check: bool) -> bool {
     cfg!(feature = "self-update")
@@ -64,6 +74,8 @@ pub async fn check() -> Option<(String, String)> {
         ("linux", "x86_64") => "deezer-tui-linux-x86_64",
         ("linux", "aarch64") => "deezer-tui-linux-aarch64",
         ("macos", _) => "deezer-tui-macos-universal",
+        ("windows", "x86_64") => "deezer-tui-windows-x86_64.exe",
+        ("windows", "aarch64") => "deezer-tui-windows-aarch64.exe",
         _ => return None,
     };
 
@@ -122,21 +134,52 @@ pub async fn install(download_url: &str) -> Result<PathBuf> {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Invalid binary path"))?;
     if let Ok(staged) = write_new_file(exe_dir, &bytes) {
-        if let Err(e) = std::fs::rename(&staged, &current_exe) {
-            let _ = std::fs::remove_file(&staged);
-            anyhow::bail!("Cannot replace {}: {e}", current_exe.display());
+        #[cfg(windows)]
+        {
+            // Windows does not allow overwriting a running executable directly,
+            // but it does allow renaming it out of the way first.
+            let mut backup = current_exe.as_os_str().to_os_string();
+            backup.push(".old");
+            let backup_path = PathBuf::from(backup);
+            let _ = std::fs::remove_file(&backup_path);
+            if let Err(e) = std::fs::rename(&current_exe, &backup_path) {
+                let _ = std::fs::remove_file(&staged);
+                anyhow::bail!("Cannot move current binary {}: {e}", current_exe.display());
+            }
+            if let Err(e) = std::fs::rename(&staged, &current_exe) {
+                let _ = std::fs::rename(&backup_path, &current_exe);
+                let _ = std::fs::remove_file(&staged);
+                anyhow::bail!("Cannot replace {}: {e}", current_exe.display());
+            }
+            return Ok(current_exe);
         }
-        return Ok(current_exe);
+        #[cfg(not(windows))]
+        {
+            if let Err(e) = std::fs::rename(&staged, &current_exe) {
+                let _ = std::fs::remove_file(&staged);
+                anyhow::bail!("Cannot replace {}: {e}", current_exe.display());
+            }
+            return Ok(current_exe);
+        }
     }
 
-    // The binary's directory is not ours (e.g. /usr/local/bin): stage the
-    // download in a private directory and let sudo copy it into place.
-    let private_dir = private_temp_dir()?;
-    let result = write_new_file(&private_dir, &bytes)
-        .map_err(anyhow::Error::from)
-        .and_then(|staged| sudo_install(&staged, &current_exe));
-    let _ = std::fs::remove_dir_all(&private_dir);
-    result.map(|()| current_exe)
+    #[cfg(unix)]
+    {
+        // The binary's directory is not ours (e.g. /usr/local/bin): stage the
+        // download in a private directory and let sudo copy it into place.
+        let private_dir = private_temp_dir()?;
+        let result = write_new_file(&private_dir, &bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|staged| sudo_install(&staged, &current_exe));
+        let _ = std::fs::remove_dir_all(&private_dir);
+        result.map(|()| current_exe)
+    }
+
+    #[cfg(not(unix))]
+    anyhow::bail!(
+        "Cannot write to {} (check directory permissions)",
+        exe_dir.display()
+    )
 }
 
 #[cfg(not(feature = "self-update"))]
@@ -158,14 +201,16 @@ fn unique_name() -> String {
 #[cfg(feature = "self-update")]
 fn write_new_file(dir: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
 
     let path = dir.join(unique_name());
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o755);
+    }
+    let mut file = options.open(&path)?;
     if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
@@ -174,13 +219,17 @@ fn write_new_file(dir: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// A fresh directory only the current user can enter.
-#[cfg(feature = "self-update")]
+#[cfg(all(feature = "self-update", any(unix, test)))]
 fn private_temp_dir() -> Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-
     let dir = std::env::temp_dir().join(unique_name());
-    std::fs::DirBuilder::new()
-        .mode(0o700)
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
         .create(&dir)
         .map_err(|e| anyhow::anyhow!("Cannot create a private temp directory: {e}"))?;
     Ok(dir)
@@ -188,7 +237,7 @@ fn private_temp_dir() -> Result<PathBuf> {
 
 /// Copy `staged` over `target` with `sudo install`. Re-opens /dev/tty so sudo
 /// can prompt for a password even though the TUI redirected stdin/stdout.
-#[cfg(feature = "self-update")]
+#[cfg(all(feature = "self-update", unix))]
 fn sudo_install(staged: &Path, target: &Path) -> Result<()> {
     eprintln!("{}", crate::i18n::t().update_sudo_prompt);
 
@@ -249,14 +298,21 @@ mod tests {
     #[cfg(feature = "self-update")]
     #[test]
     fn stages_the_download_in_a_private_directory() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = private_temp_dir().unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
         let staged = write_new_file(&dir, b"new binary").unwrap();
         assert_eq!(std::fs::read(&staged).unwrap(), b"new binary");
-        assert_eq!(mode(&staged) & 0o100, 0o100, "executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode & 0o100, 0o100, "executable");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
