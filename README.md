@@ -152,4 +152,3 @@ Additional developer documentation: [docs/TESTING.md](docs/TESTING.md) and [docs
 
 - **[Tatayoyoh](https://github.com/Tatayoyoh/deezer-tui)** — Original creator of Deezer TUI (licensed under WTFPL).
 - **[jvillanueva9426](https://github.com/jvillanueva9426)** — Windows fork maintainer & release packaging.
-- **Google Gemini** — AI assistant for the native Windows port (Named Pipes IPC, detached daemon, Windows streaming I/O, web login handler, PowerShell completions, and WiX `.msi` installer).
