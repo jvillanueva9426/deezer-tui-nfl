@@ -1,79 +1,117 @@
-# Deezer TUI
+# Deezer TUI for Windows
 
-[![CircleCI](https://dl.circleci.com/status-badge/img/gh/Tatayoyoh/deezer-tui/tree/main.svg?style=shield)](https://dl.circleci.com/status-badge/redirect/gh/Tatayoyoh/deezer-tui/tree/main)
-[![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)]()
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)%20%7C%20Linux%20%7C%20macOS-0078D6.svg?logo=windows)](https://github.com/jvillanueva9426/deezer-tui)
+[![Rust](https://img.shields.io/badge/Rust-1.90%2B-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
-[![Claude](https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff)](#)
+[![Installer](https://img.shields.io/badge/Installer-.MSI%20(WiX)-blueviolet.svg)](https://github.com/jvillanueva9426/deezer-tui/releases)
+[![Upstream](https://img.shields.io/badge/Fork%20of-Tatayoyoh%2Fdeezer--tui-lightgrey.svg?logo=github)](https://github.com/Tatayoyoh/deezer-tui)
 
 <div align="center">
     <img src="assets/logo.png" alt="Deezer TUI logo"/>
     <br>
-    <h3>Bored to use 300M of RAM to play music ?</h3>
+    <h3>Native Windows port of Deezer TUI — written 100% in Rust (no WSL2 required)</h3>
+    <p><em>Tired of using 300 MB of RAM just to play music on Windows?</em></p>
     <div align="center">
-        For developers ❤️<br>
-        Easy account login<br>
-        Low memory footprint<br>
-        Play music in the background<br>
-        Compliant with Deezer features<br>
+        Native Windows 10 / 11 executable &amp; <code>.msi</code> installer<br>
+        Ultra-low memory footprint (~5–8 MB RAM) &amp; zero external players (native WASAPI audio)<br>
+        Background playback daemon via Windows Named Pipes (<code>Ctrl+Z</code> / <code>Ctrl+C</code>)<br>
+        Easy browser login through <code>deezer.com</code> &amp; full Deezer feature support<br>
     </div>
 </div>
 
+---
 
-## Install
+> **About this fork:** This is a native **Windows port** of [Tatayoyoh/deezer-tui](https://github.com/Tatayoyoh/deezer-tui) (which originally supported Linux, macOS, and WSL2 only). It keeps full Linux/macOS compatibility while bringing first-class native Windows support — including a classic `.msi` Windows installer with Start Menu & Desktop shortcuts, custom icon, and `PATH` integration.
 
-Linux / macOS (one-liner)
-```bash
-curl -LsSf https://raw.githubusercontent.com/Tatayoyoh/deezer-tui/main/install.sh | sh
+## Install on Windows
+
+### Option 1: Windows Installer (`.msi`) — Recommended
+1. Download `deezer-tui-1.22.0-x64.msi` from the [Releases](https://github.com/jvillanueva9426/deezer-tui/releases) page.
+2. Double-click the `.msi` and follow the installer wizard.
+3. Launch **Deezer TUI** from the **Start Menu**, **Desktop shortcut**, or by running `deezer-tui` in **Windows Terminal** / **PowerShell**.
+
+The `.msi` installer automatically configures:
+- Installation under `C:\Program Files\Deezer TUI\`
+- Start Menu (`Programs → Deezer TUI`) and Desktop shortcuts with a custom icon
+- System `PATH` registration so `deezer-tui` works from any terminal
+- Standard entry in Windows *Installed Apps / Add or Remove Programs* for clean uninstallation and upgrades
+
+### Option 2: Portable Binary (`.exe`)
+Download or build `deezer-tui.exe` and run it directly in **Windows Terminal** or **PowerShell**:
+```powershell
+.\deezer-tui.exe
 ```
 
-Or copy binary yourself
-```bash
-wget -qO deezer-tui "https://github.com/Tatayoyoh/deezer-tui/releases/latest/download/deezer-tui-linux-x86_64"
-chmod +x deezer-tui
-sudo mv deezer-tui /usr/local/bin/deezer-tui
-```
+> **Tip:** [Windows Terminal](https://apps.microsoft.com/detail/9n0dx20hk701) (built into Windows 11) is recommended for the best colors, Unicode icons, and mouse support.
+
+### Linux / macOS
+Linux and macOS compatibility is fully preserved. See [Tatayoyoh/deezer-tui](https://github.com/Tatayoyoh/deezer-tui) or build from source with `cargo build --release`.
+
+## What's Added for Windows
+
+- **Native Windows Named Pipes IPC (`\\.\pipe\deezer-tui-*`)**: replaces Unix domain sockets for client/daemon and CLI communication, with remote clients rejected.
+- **Detached Background Daemon**: spawns cleanly in the background (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`) so music keeps playing even after detaching (`Ctrl+Z` / `Ctrl+C`) or closing the terminal window.
+- **Native WASAPI Audio Output**: built-in playback via `rodio` / `cpal` and pure-Rust MP3/FLAC decoding via `symphonia` — no `mpv`, `vlc`, `ffmpeg`, or WSL2 needed.
+- **Windows Streaming Cache**: anonymous cache files backed by `FILE_FLAG_DELETE_ON_CLOSE` and positional `seek_read`/`seek_write` I/O.
+- **One-Click Browser Login**: opens your default Windows browser (`rundll32`) and registers a temporary per-user `deezer://` protocol handler in `HKCU\Software\Classes\deezer` (no admin rights needed, cleanly restored afterward), plus `Ctrl+V` paste fallback.
+- **Automatic Windows Language Detection**: detects your Windows locale via `GetUserDefaultLocaleName`.
+- **PowerShell Completions**: generate native tab completions with `deezer-tui --completions powershell`.
+- **Safe Windows Self-Update**: supports replacing a running `.exe` via `.exe.old` staging.
+- **Native `.msi` Installer & Embedded Icon**: custom multi-resolution `.ico` and Windows `VS_VERSION_INFO` metadata embedded directly into `deezer-tui.exe`.
 
 ## Features
 
-✅ Login through deezer.com<br>
-✅ Deezer Family profiles<br>
-✅ A lot of [shortcuts](#useful-shortcuts)<br>
-✅ Mouse events<br>
-✅ Background player<br>
-✅ Themes, from official Deezer themes<br>
-✅ Audio quality selection (MP3 64/128/320, FLAC)<br>
-✅ Translations <br>
-✅ Offline mode with downloaded tracks<br>
-✅ Album/Artist miniature (require Kitty or Ghostty for real image display)<br>
-✅ Auto update<br>
-✅ MPRIS support for Linux desktop environments : play/next track/previous track<br>
-✅ CLI controls & status line integration (`--status`, `--json`, `--volume`, etc.) for tmux, Waybar, Polybar, and scripts<br>
-✅ Shell completions generator for Bash, Zsh, Fish, and PowerShell (`--completions <shell>`)<br>
-✅ Dynamic terminal window/tab title<br>
-✅ 10-band biquad Equalizer<br>
-✅ HTTP and SOCKS5 proxies (`HTTPS_PROXY`, `ALL_PROXY`)<br>
+- ✅ Native Windows 10/11 support (no WSL2) + Linux & macOS
+- ✅ Login through `deezer.com` (browser OAuth or ARL token)
+- ✅ Deezer Family profiles
+- ✅ Rich [keyboard shortcuts](#useful-shortcuts) & mouse support
+- ✅ Background music player daemon (detach and control from CLI)
+- ✅ Official Deezer dark themes & background transparency
+- ✅ Audio quality selection (MP3 64/128/320, FLAC)
+- ✅ Multi-language interface (English, Español, Français, Português, Deutsch)
+- ✅ Offline mode with downloaded tracks
+- ✅ Album/Artist cover art previews
+- ✅ CLI controls & JSON status output (`--status`, `--json`, `--volume`, `--toggle`, `--next`, `--prev`, `--quit`, etc.)
+- ✅ Shell completions for PowerShell, Bash, Zsh, and Fish (`--completions <shell>`)
+- ✅ Dynamic terminal window/tab title
+- ✅ 10-band biquad Equalizer
+- ✅ HTTP and SOCKS5 proxies (`HTTPS_PROXY`, `ALL_PROXY`)
 
-## Useful shortcuts
+## CLI Controls (PowerShell / Windows Terminal)
+
+While music is playing in the background, you can control the daemon from any terminal or script:
+
+```powershell
+deezer-tui --status          # Show current track and playback progress
+deezer-tui --status --json   # JSON status output for scripts/widgets
+deezer-tui --toggle          # Play / Pause (-p)
+deezer-tui --next            # Next track (-n)
+deezer-tui --prev            # Previous track (-b)
+deezer-tui --volume 75       # Set volume (0-100)
+deezer-tui --quit            # Stop the background daemon (-q)
+```
+
+Enable PowerShell tab completions by adding this to your `$PROFILE`:
+```powershell
+deezer-tui --completions powershell | Out-String | Invoke-Expression
+```
+
+## Useful Shortcuts
 
 * Show shortcut list [`?`]
-* settings [`ctrl+o`] or `escape` on main window
-* background mode [`ctrl+z`]
+* Settings [`ctrl+o`] or `escape` on main window
+* Background mode / detach [`ctrl+z`] or [`ctrl+c`]
 * Deezer Flow [`f`]
-* Mix inspired by the focused track, or the playing one [`m`]
-* Like the focused element [`l`]
-* Like the playing track [`L`]
-* Like an album/artist on it's own page [`ctrl+l`]
-* Element context menu for focused element [`x`]
-* Element context menu for playing track [`ctrl+space`]
+* Mix inspired by the focused or playing track [`m`]
+* Like focused element [`l`] / Like playing track [`L`]
+* Like album/artist on its own page [`ctrl+l`]
+* Context menu for focused element [`x`] / playing track [`ctrl+space`]
 * Equalizer [`e`]
-* Focused track's album page [`a`]
-* Focused track's artist page [`t`]
-* Waiting list [`w`]
-* Seek forward on playing track [`ctrl+→`]
-* Seek backward on playing track [`ctrl+←`]
+* Focused track's album page [`a`] / artist page [`t`]
+* Waiting list / Queue [`w`]
+* Seek forward / backward [`ctrl+→`] / [`ctrl+←`]
 
-## In action
+## In Action
 
 Simple search
 ![search](assets/search.gif)
@@ -81,66 +119,36 @@ Simple search
 Theme selection
 ![themes](assets/themes.gif)
 
-## Build on your system
+## Build from Source on Windows
 
-### Linux
-First install
-```bash
-sudo apt install pkg-config
-sudo apt install libasound2-dev
-curl https://sh.rustup.rs -sSf | sh
-source ~/.bashrc
-```
+### Prerequisites
+- [Rust](https://rustup.rs/) (`1.90+`, `x86_64-pc-windows-msvc` toolchain)
+- [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (with Windows SDK for `link.exe` and `rc.exe`)
+- Optional, for `.msi` packaging: [WiX Toolset v3.14](https://github.com/wixtoolset/wix3/releases)
 
-Build
-```bash
-cargo build --release
-```
-
-### Windows (native)
-Requires [Rust](https://rustup.rs/) (`x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools.
-
+### Build the Executable
 ```powershell
+git clone https://github.com/jvillanueva9426/deezer-tui.git
+cd deezer-tui
 cargo build --release
 ```
+The compiled executable (with embedded icon and version metadata) is created at `target\release\deezer-tui.exe`.
 
-The compiled executable is generated at `target\release\deezer-tui.exe` (with embedded icon and native WASAPI audio + Windows Named Pipes background daemon).
-
-To build the `.msi` installer (using WiX Toolset v3.14):
+### Build the `.msi` Installer
 ```powershell
 cd installer
 candle -arch x64 "-dExePath=..\target\release\deezer-tui.exe" -out deezer-tui.wixobj deezer-tui.wxs
 light -ext WixUIExtension -cultures:es-es -out deezer-tui-1.22.0-x64.msi deezer-tui.wixobj
 ```
 
-Tests, development builds and live checks: [docs/TESTING.md](docs/TESTING.md).
+### Run Tests
+```powershell
+cargo test
+```
 
-Packaging for a distribution: [docs/PACKAGING.md](docs/PACKAGING.md).
+Additional developer documentation: [docs/TESTING.md](docs/TESTING.md) and [docs/PACKAGING.md](docs/PACKAGING.md).
 
-## Made with our brave Claude Code
+## Credits
 
-And drived by human goods ideas.
-
-To be honest, I am not a Rust developer :p. Rust was a good match for this project 👍.
-
-[Caveman](https://github.com/juliusbrussee/caveman) is used to compress CLAUDE.md prompt, saving some session tokens.
-
-## Other goods projects
-
-Deezer players
-* https://github.com/aunetx/deezer-linux - Deezer desktop app packaged into a webview
-* https://github.com/yne/dzr - Deezer music from command line
-* https://github.com/Minuga-RC/deezer-tui - another good TUI for Deezer 
-* https://gitlab.com/ColinDuquesnoy/MellowPlayer - Deezer desktop app packaged into a webview
-
-Terminal audio players
-* https://github.com/tramhao/termusic
-* https://musikcube.com/
-* https://github.com/timdubbins/tap
-* https://github.com/ravachol/kew
-* https://www.kariliq.nl/siren/
-* https://github.com/raziman18/gomu
-* https://github.com/dhulihan/grump
-* https://github.com/Kingtous/RustPlayer
-
-
+- Original project by **[Tatayoyoh](https://github.com/Tatayoyoh/deezer-tui)** (licensed under WTFPL).
+- Native Windows port and `.msi` installer maintained in this fork (**[jvillanueva9426/deezer-tui](https://github.com/jvillanueva9426/deezer-tui)**).
