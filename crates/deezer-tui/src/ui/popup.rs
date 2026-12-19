@@ -5,8 +5,7 @@ use ratatui::widgets::{
 };
 
 use crate::client::{
-    fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SubMenu, ViewState,
-    SETTINGS_CHANGE_PROFILE, SETTINGS_QUIT,
+    fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SettingsEntry, SubMenu, ViewState,
 };
 use crate::i18n::t;
 use crate::release_notes::NoteLine;
@@ -83,6 +82,10 @@ pub fn draw(frame: &mut Frame, view: &mut ViewState) {
         }
         Some(Overlay::Equalizer { column }) => {
             draw_equalizer(frame, view, *column);
+            return;
+        }
+        Some(Overlay::CommandPalette { query, selected }) => {
+            crate::ui::palette::draw(frame, view, query, *selected);
             return;
         }
         Some(Overlay::UpdateAvailable {
@@ -687,7 +690,16 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
     let mut shortcuts: Vec<(Option<&str>, &str)> = vec![
         // Navigation
         (None, s.help_section_navigation),
-        (Some("Tab / Shift+Tab"), s.help_switch_tabs),
+        (
+            Some("Tab / Shift+Tab"),
+            if view.layout_mode.is_modern() {
+                s.help_focus_sidebar
+            } else {
+                s.help_switch_tabs
+            },
+        ),
+        (Some("Ctrl+B"), s.help_toggle_sidebar),
+        (Some("Ctrl+P"), s.help_command_palette),
         (Some("Ctrl+F or /"), s.help_search),
         (Some("Enter"), s.help_play_submit),
         (Some("Esc"), s.help_settings_back),
@@ -739,7 +751,7 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         (Some("m"), s.help_start_mix),
         (Some("g"), s.help_shuffle_favorites),
         (Some("Ctrl+Q"), s.help_quit),
-        (Some("Ctrl+Z"), s.help_detach),
+        (Some("Ctrl+Z / Ctrl+C"), s.help_detach),
     ];
     // Vim keys turn l into "right": the focused track is liked from its `x` menu.
     if view.vim_keys {
@@ -1033,28 +1045,29 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     } else {
         "OFF [● ]"
     };
+    let snow_status = if view.christmas_snow {
+        "ON [ ●]"
+    } else {
+        "OFF [● ]"
+    };
     let eq_status = if view.equalizer.enabled {
         "ON  [e]"
     } else {
         "OFF [e]"
     };
-    let entries: &[(&str, &str)] = &[
-        (s.settings_shortcuts, "?"),
-        (s.settings_themes, ""),
-        (s.settings_quality, ""),
-        (s.settings_equalizer, eq_status),
-        (s.settings_language, ""),
-        (s.settings_vim_keys, vim_status),
-        (s.settings_logout, ""),
-        (s.settings_background, "Ctrl+Z"),
-        (s.settings_quit, "Ctrl+Q"),
-    ];
+    let layout_status = if view.layout_mode.is_modern() {
+        s.layout_modern
+    } else {
+        s.layout_classic
+    };
 
-    debug_assert_eq!(entries.len(), SETTINGS_QUIT + 1);
+    let entries = view.settings_entries();
+    let quit_row = view.settings_quit_row();
+    let change_profile_row = view.settings_change_profile_row();
     // Several Family profiles to switch between: a separate section with a
-    // blank line, dim label, then "Change profile" (row SETTINGS_CHANGE_PROFILE).
+    // blank line, dim label, then "Change profile" (row `change_profile_row`).
     let family_rows = if view.family_switchable {
-        SETTINGS_CHANGE_PROFILE - SETTINGS_QUIT
+        change_profile_row - quit_row
     } else {
         0
     };
@@ -1082,7 +1095,20 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     let mut items: Vec<ListItem> = entries
         .iter()
         .enumerate()
-        .map(|(i, (label, shortcut))| {
+        .map(|(i, &entry)| {
+            let (label, shortcut) = match entry {
+                SettingsEntry::Shortcuts => (s.settings_shortcuts, "?"),
+                SettingsEntry::Themes => (s.settings_themes, ""),
+                SettingsEntry::Quality => (s.settings_quality, ""),
+                SettingsEntry::Equalizer => (s.settings_equalizer, eq_status),
+                SettingsEntry::Language => (s.settings_language, ""),
+                SettingsEntry::VimKeys => (s.settings_vim_keys, vim_status),
+                SettingsEntry::Layout => (s.settings_layout, layout_status),
+                SettingsEntry::ChristmasSnow => (s.settings_christmas_snow, snow_status),
+                SettingsEntry::Logout => (s.settings_logout, ""),
+                SettingsEntry::Background => (s.settings_background, "Ctrl+Z"),
+                SettingsEntry::Quit => (s.settings_quit, "Ctrl+Q"),
+            };
             let prefix = if i == selected { " > " } else { "   " };
             let style = if i == selected {
                 Theme::highlight()
@@ -1099,32 +1125,44 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
                 let pad = inner.width.saturating_sub(used) as usize;
                 let right_style = if i == selected {
                     style
-                } else if i == 3 {
-                    if view.equalizer.enabled {
-                        Style::default().fg(Theme::primary())
-                    } else {
-                        Theme::dim()
-                    }
-                } else if i == 5 {
-                    if view.vim_keys {
-                        Style::default().fg(Theme::primary())
-                    } else {
-                        Theme::dim()
-                    }
                 } else {
-                    Theme::shortcut_key()
+                    match entry {
+                        SettingsEntry::Equalizer => {
+                            if view.equalizer.enabled {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::VimKeys => {
+                            if view.vim_keys {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::ChristmasSnow => {
+                            if view.christmas_snow {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::Layout => Style::default().fg(Theme::primary()),
+                        _ => Theme::shortcut_key(),
+                    }
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(text_part, style),
                     Span::styled(" ".repeat(pad), style),
-                    Span::styled(*shortcut, right_style),
+                    Span::styled(shortcut, right_style),
                 ]))
             }
         })
         .collect();
 
     if view.family_switchable {
-        let (prefix, style) = if selected == SETTINGS_CHANGE_PROFILE {
+        let (prefix, style) = if selected == change_profile_row {
             (" > ", Theme::highlight())
         } else {
             ("   ", Theme::text())
@@ -2099,6 +2137,18 @@ fn draw_toast(frame: &mut Frame, message: &str, is_error: bool) {
 /// still shows through the `Reset` cells. `protect` (e.g. a cover image) is
 /// left untouched.
 fn draw_backdrop(frame: &mut Frame, protect: Option<Rect>) {
+    let full = frame.area();
+    let y_end = full.bottom().saturating_sub(super::PLAYER_BAR_HEIGHT);
+    let area = Rect {
+        height: y_end.saturating_sub(full.top()),
+        ..full
+    };
+    dim_area(frame, area, protect);
+}
+
+/// Dim every cell inside `area` (except `protect`) by keeping 40% of each RGB
+/// channel, matching the modal backdrop look.
+pub(crate) fn dim_area(frame: &mut Frame, area: Rect, protect: Option<Rect>) {
     /// Percent of each RGB channel kept when dimming (lower = darker).
     const KEEP: u16 = 40;
     fn dim(c: Color) -> Color {
@@ -2112,11 +2162,9 @@ fn draw_backdrop(frame: &mut Frame, protect: Option<Rect>) {
             other => other,
         }
     }
-    let full = frame.area();
-    let y_end = full.bottom().saturating_sub(super::PLAYER_BAR_HEIGHT);
     let buf = frame.buffer_mut();
-    for y in full.top()..y_end {
-        for x in full.left()..full.right() {
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
             // Leave the cover image untouched — dimming its cells corrupts it.
             if protect.is_some_and(|p| p.contains(Position::new(x, y))) {
                 continue;

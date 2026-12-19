@@ -2,10 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-19
+
+### Added
+- **Modern** layout adapted to small and large terminal windows, with a collapsible sidebar (`Tab` to focus or open, `Ctrl+B` to pin/collapse on wide windows), live cover art thumbnail, compact search/filter bars, and a docked waiting list on wide screens (`w`)
+- Switch back to the **Classic** tab layout anytime in Settings (`Ctrl+O`) → Layout
+- Reopening the window keeps your place: sub-tabs, cursors, filters, and search text
+- Quick-jump command palette (`Ctrl+P`): fuzzy search across sections, playlists, and quick actions in both Modern and Classic layouts
+- Seasonal Christmas snowfall in the central background during December (automatically off on January 1st; toggleable in Settings)
 
 ### Fixed
-- Reopening the window keeps your place: sub-tabs, cursors, filters and search text
+- Renew expired Deezer gateway session tokens automatically instead of returning empty album/artist/category track lists and playlist errors after hours of uptime (#47)
+- Clarify the message shown when detaching to background (`Ctrl+C` / `Ctrl+Z`) so `Ctrl+Q` and `deezer-tui -q` are easy to discover (#46)
 
 ## [1.22.0] - 2026-12-06
 

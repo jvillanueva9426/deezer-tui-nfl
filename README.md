@@ -26,7 +26,7 @@
 ## Install on Windows
 
 ### Option 1: Windows Installer (`.msi`) — Recommended
-1. Download `deezer-tui-1.22.0-x64.msi` from the [Releases](https://github.com/jvillanueva9426/deezer-tui-nfl/releases) page.
+1. Download `deezer-tui-2.0.0-x64.msi` from the [Releases](https://github.com/jvillanueva9426/deezer-tui-nfl/releases) page.
 2. Double-click the `.msi` and follow the installer wizard.
 3. Launch **Deezer TUI** from the **Start Menu**, **Desktop shortcut**, or by running `deezer-tui` in **Windows Terminal** / **PowerShell**.
 
@@ -59,18 +59,32 @@ Linux and macOS compatibility is fully preserved. See [Tatayoyoh/deezer-tui](htt
 - **Safe Windows Self-Update**: supports replacing a running `.exe` via `.exe.old` staging.
 - **Native `.msi` Installer & Embedded Icon**: custom multi-resolution `.ico` and Windows `VS_VERSION_INFO` metadata embedded directly into `deezer-tui.exe`.
 
+## Modern interface
+
+Deezer TUI ships with a responsive **Modern** layout tailored to both small and wide terminal windows:
+
+* **Collapsible vertical sidebar** with a live cover art thumbnail:
+  * On wide screens, navigate sections live from the sidebar (`Tab` to focus, `Ctrl+B` to pin or collapse).
+  * On narrow screens, `Tab` opens a full-height overlay drawer with single-letter jump shortcuts.
+* **Command palette** (`Ctrl+P`): fuzzy-search across sections, playlists, and quick actions from anywhere.
+* **Docked waiting list** (`w`): opens side-by-side on wide screens, or as a popup on compact terminals.
+
+Prefer the original horizontal tabs? Switch back to the **Classic** layout anytime in Settings (`Ctrl+O`) → Layout.
+
 ## Features
 
 - ✅ Native Windows 10/11 support (no WSL2) + Linux & macOS
+- ✅ Responsive Modern layout with collapsible sidebar, docked waiting list, and Command Palette (`Ctrl+P`) — Classic tab layout also available
 - ✅ Login through `deezer.com` (browser OAuth or ARL token)
 - ✅ Deezer Family profiles
 - ✅ Rich [keyboard shortcuts](#useful-shortcuts) & mouse support
-- ✅ Background music player daemon (detach and control from CLI)
+- ✅ Background music player daemon with Windows system tray icon (preserves your navigation state when reopening)
+- ✅ Automatic Windows audio output switching (follows Bluetooth headphones/speakers and default output changes live)
 - ✅ Official Deezer dark themes & background transparency
 - ✅ Audio quality selection (MP3 64/128/320, FLAC)
 - ✅ Multi-language interface (English, Español, Français, Português, Deutsch)
 - ✅ Offline mode with downloaded tracks
-- ✅ Album/Artist cover art previews
+- ✅ Album/Artist cover art previews in sidebar and detail views
 - ✅ CLI controls & JSON status output (`--status`, `--json`, `--volume`, `--toggle`, `--next`, `--prev`, `--quit`, etc.)
 - ✅ Shell completions for PowerShell, Bash, Zsh, and Fish (`--completions <shell>`)
 - ✅ Dynamic terminal window/tab title
@@ -99,24 +113,35 @@ deezer-tui --completions powershell | Out-String | Invoke-Expression
 ## Useful Shortcuts
 
 * Show shortcut list [`?`]
-* Settings [`ctrl+o`] or `escape` on main window
-* Background mode / detach [`ctrl+z`] or [`ctrl+c`]
+* Command palette — jump to sections, playlists, or actions [`Ctrl+P`]
+* Focus sidebar (or open navigation drawer on narrow screens) [`Tab`]
+* Pin / collapse sidebar on wide screens [`Ctrl+B`]
+* Docked / popup waiting list [`w`]
+* Clear search or filter input [`Alt+Backspace`]
+* Settings [`Ctrl+O`] or `Esc` on main window
+* Background mode / minimize to system tray [`Ctrl+Z`] / [`Ctrl+C`] (or close terminal window)
+* Quit and stop playback [`Ctrl+Q`] (or `deezer-tui -q`)
 * Deezer Flow [`f`]
-* Mix inspired by the focused or playing track [`m`]
+* Mix inspired by the focused track, or the playing one [`m`]
 * Like focused element [`l`] / Like playing track [`L`]
-* Like album/artist on its own page [`ctrl+l`]
-* Context menu for focused element [`x`] / playing track [`ctrl+space`]
+* Like album/artist on its own page [`Ctrl+L`]
+* Element context menu for focused element [`x`] / playing track [`Ctrl+Space`]
 * Equalizer [`e`]
 * Focused track's album page [`a`] / artist page [`t`]
-* Waiting list / Queue [`w`]
-* Seek forward / backward [`ctrl+→`] / [`ctrl+←`]
+* Seek forward / backward on playing track [`Ctrl+→`] / [`Ctrl+←`]
 
 ## In Action
 
-Simple search
+### Navigation, sidebar & command palette (`Ctrl+P`, `Tab`, `Ctrl+B`)
+![navigation](assets/navigation.gif)
+
+### Search & docked waiting list (`/`, `w`)
 ![search](assets/search.gif)
 
-Theme selection
+### Compact terminal drawer (`Tab` + single-letter shortcuts)
+![compact](assets/compact.gif)
+
+### Theme selection (all 11 official Deezer themes)
 ![themes](assets/themes.gif)
 
 ## Build from Source on Windows
@@ -138,7 +163,7 @@ The compiled executable (with embedded icon and version metadata) is created at 
 ```powershell
 cd installer
 candle -arch x64 "-dExePath=..\target\release\deezer-tui.exe" -out deezer-tui.wixobj deezer-tui.wxs
-light -ext WixUIExtension -cultures:es-es -out deezer-tui-1.22.0-x64.msi deezer-tui.wixobj
+light -ext WixUIExtension -cultures:es-es -out deezer-tui-2.0.0-x64.msi deezer-tui.wixobj
 ```
 
 ### Run Tests

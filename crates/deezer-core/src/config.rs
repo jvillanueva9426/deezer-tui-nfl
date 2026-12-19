@@ -35,6 +35,12 @@ pub struct Config {
     /// Enable vim-style navigation keys (h, j, k, l). Disabled by default.
     #[serde(default)]
     pub vim_keys: bool,
+    /// UI layout mode ("modern" or "classic"). Defaults to modern when unset.
+    #[serde(default)]
+    pub layout: Option<String>,
+    /// Show falling snow in the central background during December (on by default).
+    #[serde(default = "default_true")]
+    pub christmas_snow: bool,
     /// Graphic equalizer settings (disabled by default).
     #[serde(default)]
     pub equalizer: EqSettings,
@@ -46,6 +52,10 @@ fn default_quality() -> AudioQuality {
 
 fn default_volume() -> f32 {
     0.8
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -60,6 +70,8 @@ impl Default for Config {
             skip_update_check: false,
             bg_transparency: 0,
             vim_keys: false,
+            layout: None,
+            christmas_snow: true,
             equalizer: EqSettings::default(),
         }
     }
