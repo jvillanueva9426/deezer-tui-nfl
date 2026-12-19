@@ -475,6 +475,20 @@ pub struct Strings {
     // Only the Unix sudo installer prints it, left out of Windows and --no-default-features builds.
     #[cfg_attr(not(all(feature = "self-update", unix)), allow(dead_code))]
     pub update_sudo_prompt: &'static str,
+
+    // --- Windows system tray ---
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_open: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_play: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_pause: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_next: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_prev: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub tray_quit: &'static str,
 }
 
 impl Strings {
@@ -1144,6 +1158,13 @@ static EN: Strings = Strings {
     update_failed: "Update failed",
     update_restart_manually: "Update complete! Please restart deezer-tui to apply changes.",
     update_sudo_prompt: "Root access required to install update...",
+
+    tray_open: "Open Deezer TUI",
+    tray_play: "Play",
+    tray_pause: "Pause",
+    tray_next: "Next track",
+    tray_prev: "Previous track",
+    tray_quit: "Quit Deezer TUI",
 };
 
 // ── French ───────────────────────────────────────────────────────────
@@ -1530,6 +1551,13 @@ static FR: Strings = Strings {
     update_failed: "Échec de la mise à jour",
     update_restart_manually: "Mise à jour terminée ! Veuillez redémarrer deezer-tui.",
     update_sudo_prompt: "Accès root nécessaire pour installer la mise à jour...",
+
+    tray_open: "Ouvrir Deezer TUI",
+    tray_play: "Lecture",
+    tray_pause: "Pause",
+    tray_next: "Piste suivante",
+    tray_prev: "Piste précédente",
+    tray_quit: "Quitter Deezer TUI",
 };
 
 // ── Spanish (Mexico) ─────────────────────────────────────────────────
@@ -1916,6 +1944,13 @@ static ES: Strings = Strings {
     update_failed: "Error en la actualización",
     update_restart_manually: "¡Actualización completada! Reinicie deezer-tui para aplicar los cambios.",
     update_sudo_prompt: "Se requiere acceso root para instalar la actualización...",
+
+    tray_open: "Abrir Deezer TUI",
+    tray_play: "Reproducir",
+    tray_pause: "Pausar",
+    tray_next: "Siguiente",
+    tray_prev: "Anterior",
+    tray_quit: "Cerrar definitivamente",
 };
 
 // ── Portuguese (Brazil) ──────────────────────────────────────────────
@@ -2302,6 +2337,13 @@ static PT: Strings = Strings {
     update_failed: "Falha na atualização",
     update_restart_manually: "Atualização concluída! Reinicie o deezer-tui para aplicar as alterações.",
     update_sudo_prompt: "Acesso root necessário para instalar a atualização...",
+
+    tray_open: "Abrir Deezer TUI",
+    tray_play: "Reproduzir",
+    tray_pause: "Pausar",
+    tray_next: "Próxima faixa",
+    tray_prev: "Faixa anterior",
+    tray_quit: "Fechar definitivamente",
 };
 
 // ── German ───────────────────────────────────────────────────────────
@@ -2688,6 +2730,13 @@ static DE: Strings = Strings {
     update_failed: "Update fehlgeschlagen",
     update_restart_manually: "Update abgeschlossen! Bitte starten Sie deezer-tui neu.",
     update_sudo_prompt: "Root-Zugriff erforderlich für die Installation...",
+
+    tray_open: "Deezer TUI öffnen",
+    tray_play: "Wiedergabe",
+    tray_pause: "Pause",
+    tray_next: "Nächster Titel",
+    tray_prev: "Vorheriger Titel",
+    tray_quit: "Deezer TUI beenden",
 };
 
 // ── Global accessor ──────────────────────────────────────────────────

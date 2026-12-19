@@ -1,10 +1,11 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rodio::queue::SourcesQueueOutput;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::api::models::{AudioQuality, DeezerError, TrackData};
 use crate::player::eq::{EqHandle, Equalizer};
@@ -124,15 +125,259 @@ struct QueuedTrack {
     cancelled: Arc<AtomicBool>,
 }
 
+/// Source bridge between a `Sink`'s `SourcesQueueOutput` and the active
+/// `OutputStream`. Decoupling the sink from the output stream lets us hot-swap
+/// the Windows WASAPI output device (for example when Bluetooth headphones
+/// connect or disconnect) without losing the current track, playback position,
+/// volume, equalizer, or gapless queue.
+struct SwitchableSource {
+    queue: Arc<Mutex<SourcesQueueOutput<f32>>>,
+    active: Arc<AtomicBool>,
+}
+
+impl SwitchableSource {
+    fn new(queue: Arc<Mutex<SourcesQueueOutput<f32>>>, active: Arc<AtomicBool>) -> Self {
+        Self { queue, active }
+    }
+}
+
+impl Iterator for SwitchableSource {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        if !self.active.load(Ordering::Acquire) {
+            return None;
+        }
+        self.queue.lock().unwrap().next()
+    }
+}
+
+impl Source for SwitchableSource {
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        if !self.active.load(Ordering::Acquire) {
+            return Some(0);
+        }
+        self.queue.lock().unwrap().current_frame_len()
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.queue.lock().unwrap().channels()
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.queue.lock().unwrap().sample_rate()
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.queue.lock().unwrap().total_duration()
+    }
+
+    #[inline]
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.queue.lock().unwrap().try_seek(pos)
+    }
+}
+
+#[cfg(windows)]
+mod windows_audio {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    use rodio::cpal::{self, SampleFormat, SampleRate, SupportedStreamConfig};
+    use rodio::{OutputStream, OutputStreamHandle};
+    use tracing::{debug, warn};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{
+        eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+        STGM_READ,
+    };
+
+    /// Identity of the current Windows default multimedia output endpoint.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct EndpointInfo {
+        pub id: String,
+        pub name: String,
+    }
+
+    /// Query Windows for the current default audio render endpoint.
+    /// Prefers `eMultimedia` (music/media playback — updated when Bluetooth
+    /// headphones or speakers become active) and falls back to `eConsole`.
+    pub fn default_render_endpoint() -> Option<EndpointInfo> {
+        unsafe {
+            // Safe to call repeatedly per thread; RPC_E_CHANGED_MODE means COM
+            // is already initialized on this thread with another apartment model.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+
+            let device: IMMDevice = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
+                .ok()?;
+
+            let id_pwstr = device.GetId().ok()?;
+            let id = id_pwstr.to_string().ok();
+            CoTaskMemFree(Some(id_pwstr.0 as *const _));
+            let id = id?;
+
+            let name = device
+                .OpenPropertyStore(STGM_READ)
+                .ok()
+                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName).ok())
+                .map(|prop| prop.to_string())
+                .unwrap_or_default();
+
+            Some(EndpointInfo { id, name })
+        }
+    }
+
+    /// Find the `cpal::Device` corresponding to `endpoint`.
+    fn find_cpal_device(endpoint: &EndpointInfo) -> Option<cpal::Device> {
+        let host = cpal::default_host();
+
+        // Fast path: cpal's default_output_device (eConsole) already matches eMultimedia.
+        if let Some(dev) = host.default_output_device() {
+            if endpoint.name.is_empty() || dev.name().ok().as_deref() == Some(endpoint.name.as_str())
+            {
+                return Some(dev);
+            }
+        }
+
+        // eMultimedia differs from eConsole (common with Bluetooth Stereo vs PC speakers):
+        // find the exact matching output device by its Windows friendly name.
+        if !endpoint.name.is_empty() {
+            if let Ok(mut devices) = host.output_devices() {
+                if let Some(dev) =
+                    devices.find(|d| d.name().ok().as_deref() == Some(endpoint.name.as_str()))
+                {
+                    return Some(dev);
+                }
+            }
+        }
+
+        host.default_output_device()
+    }
+
+    /// Open an `OutputStream` on `device`, trying its default config first and
+    /// then alternate supported configs on THAT SAME device before giving up.
+    ///
+    /// On Windows WASAPI, `cpal` 0.15 sends `F32` with `KSAUDIO_SPEAKER_DIRECTOUT`,
+    /// which some Bluetooth A2DP/HFP drivers reject. Trying `I16` (standard
+    /// `WAVE_FORMAT_PCM`) on the same Bluetooth device prevents `rodio` from
+    /// silently falling back to the PC's internal speakers.
+    fn open_stream_on_device(
+        device: &cpal::Device,
+    ) -> Result<(OutputStream, OutputStreamHandle), String> {
+        match OutputStream::try_from_device(device) {
+            Ok(pair) => return Ok(pair),
+            Err(first_err) => {
+                debug!(
+                    device = ?device.name(),
+                    err = %first_err,
+                    "Default config failed on target device; probing alternate formats on same device"
+                );
+
+                let Ok(ranges) = device.supported_output_configs() else {
+                    return Err(first_err.to_string());
+                };
+
+                // Build prioritized configs on the same device:
+                // 1) I16 stereo (WAVE_FORMAT_PCM — best compatibility with Bluetooth A2DP)
+                // 2) F32 stereo
+                // 3) Any other supported format on this device
+                let mut candidates: Vec<(u8, SupportedStreamConfig)> = Vec::new();
+                for range in ranges {
+                    let channels = range.channels();
+                    let fmt = range.sample_format();
+                    let priority = match (fmt, channels) {
+                        (SampleFormat::I16, 2) => 0,
+                        (SampleFormat::F32, 2) => 1,
+                        (SampleFormat::I16, _) => 2,
+                        (SampleFormat::F32, _) => 3,
+                        _ => 4,
+                    };
+
+                    // Pick a standard music rate within [min, max] if possible.
+                    let chosen = [48_000u32, 44_100u32]
+                        .into_iter()
+                        .find_map(|hz| range.try_with_sample_rate(SampleRate(hz)))
+                        .unwrap_or_else(|| range.with_max_sample_rate());
+
+                    candidates.push((priority, chosen));
+                }
+                candidates.sort_by_key(|(prio, _)| *prio);
+
+                for (_, cfg) in candidates {
+                    if let Ok(pair) = OutputStream::try_from_device_config(device, cfg) {
+                        return Ok(pair);
+                    }
+                }
+
+                Err(first_err.to_string())
+            }
+        }
+    }
+
+    /// Open a stream on the current Windows default multimedia endpoint.
+    /// When `allow_fallback` is true (initial startup), falls back to
+    /// `OutputStream::try_default()` if the preferred endpoint is unavailable,
+    /// returning `device_id = None` so future ticks retry switching to it.
+    pub fn open_default_stream(
+        allow_fallback: bool,
+    ) -> Result<(OutputStream, OutputStreamHandle, Option<EndpointInfo>), String> {
+        if let Some(endpoint) = default_render_endpoint() {
+            if let Some(device) = find_cpal_device(&endpoint) {
+                match open_stream_on_device(&device) {
+                    Ok((stream, handle)) => return Ok((stream, handle, Some(endpoint))),
+                    Err(e) => {
+                        warn!(
+                            device = %endpoint.name,
+                            err = %e,
+                            "Failed to open Windows default audio endpoint"
+                        );
+                    }
+                }
+            }
+        }
+
+        if allow_fallback {
+            let (stream, handle) = OutputStream::try_default().map_err(|e| e.to_string())?;
+            Ok((stream, handle, None))
+        } else {
+            Err("Default Windows audio endpoint is not ready".into())
+        }
+    }
+}
+
+/// How often `sync_output_device` checks whether the Windows default audio
+/// output endpoint has changed (e.g. Bluetooth connected/disconnected).
+#[cfg(windows)]
+const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
 pub struct PlayerEngine {
     state: Arc<Mutex<PlayerState>>,
     _stream: OutputStream,
     stream_handle: OutputStreamHandle,
     sink: Sink,
+    sink_output: Arc<Mutex<SourcesQueueOutput<f32>>>,
+    source_active: Arc<AtomicBool>,
     eq: EqHandle,
     /// Download behind the current track, when it is streamed from the CDN.
     stream: Option<StreamHandle>,
     queued: Option<QueuedTrack>,
+    /// Currently bound Windows default render endpoint ID (if known).
+    #[cfg(windows)]
+    active_device_id: Option<String>,
+    /// Last time we polled Windows for default audio output device changes.
+    #[cfg(windows)]
+    last_device_check: Instant,
 }
 
 impl PlayerEngine {
@@ -145,21 +390,150 @@ impl PlayerEngine {
         state: Arc<Mutex<PlayerState>>,
         eq: EqHandle,
     ) -> Result<Self, DeezerError> {
+        #[cfg(windows)]
+        let (stream, stream_handle, active_device_id) = {
+            let (stream, handle, endpoint) =
+                windows_audio::open_default_stream(true).map_err(DeezerError::Playback)?;
+            if let Some(ref ep) = endpoint {
+                info!(device = %ep.name, "Opened Windows audio output device");
+            }
+            (stream, handle, endpoint.map(|ep| ep.id))
+        };
+
+        #[cfg(not(windows))]
         let (stream, stream_handle) =
             OutputStream::try_default().map_err(|e| DeezerError::Playback(e.to_string()))?;
 
-        let sink =
-            Sink::try_new(&stream_handle).map_err(|e| DeezerError::Playback(e.to_string()))?;
+        let (sink, queue_rx) = Sink::new_idle();
+        let sink_output = Arc::new(Mutex::new(queue_rx));
+        let source_active = Arc::new(AtomicBool::new(true));
+        stream_handle
+            .play_raw(SwitchableSource::new(
+                Arc::clone(&sink_output),
+                Arc::clone(&source_active),
+            ))
+            .map_err(|e| DeezerError::Playback(e.to_string()))?;
 
         Ok(Self {
             state,
             _stream: stream,
             stream_handle,
             sink,
+            sink_output,
+            source_active,
             eq,
             stream: None,
             queued: None,
+            #[cfg(windows)]
+            active_device_id,
+            #[cfg(windows)]
+            last_device_check: Instant::now(),
         })
+    }
+
+    /// Check if the OS default audio output device changed (throttled on ticks)
+    /// and hot-swap the underlying output stream without interrupting playback.
+    pub fn sync_output_device(&mut self) {
+        #[cfg(windows)]
+        {
+            if self.last_device_check.elapsed() < DEVICE_CHECK_INTERVAL {
+                return;
+            }
+            self.sync_output_device_now();
+        }
+    }
+
+    /// Immediately check whether the Windows default multimedia output device
+    /// changed (e.g. Bluetooth connected/disconnected or output switched in
+    /// Windows Sound settings) and seamlessly move audio output to it.
+    pub fn sync_output_device_now(&mut self) {
+        #[cfg(windows)]
+        {
+            self.last_device_check = Instant::now();
+            let Some(current) = windows_audio::default_render_endpoint() else {
+                return;
+            };
+            if self.active_device_id.as_deref() == Some(current.id.as_str()) {
+                return;
+            }
+
+            info!(
+                device = %current.name,
+                "Default Windows audio output changed; switching stream"
+            );
+
+            match windows_audio::open_default_stream(false) {
+                Ok((new_stream, new_handle, endpoint)) => {
+                    // Detach the old output stream from our shared sink queue
+                    // before dropping it so the old audio thread stops pulling
+                    // samples immediately.
+                    self.source_active.store(false, Ordering::Release);
+                    let old_stream = std::mem::replace(&mut self._stream, new_stream);
+                    drop(old_stream);
+
+                    let new_active = Arc::new(AtomicBool::new(true));
+                    if let Err(e) = new_handle.play_raw(SwitchableSource::new(
+                        Arc::clone(&self.sink_output),
+                        Arc::clone(&new_active),
+                    )) {
+                        warn!(err = %e, "Failed to attach playback queue to new audio device");
+                        return;
+                    }
+
+                    self.stream_handle = new_handle;
+                    self.source_active = new_active;
+                    self.active_device_id = endpoint.map(|ep| ep.id);
+                    info!(device = %current.name, "Audio output switched successfully");
+                }
+                Err(e) => {
+                    // Keep the previous stream active and retry on a future tick
+                    // (Bluetooth endpoints can briefly reject open while pairing).
+                    warn!(
+                        device = %current.name,
+                        err = %e,
+                        "Unable to open new audio output yet; will retry"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Replace the `Sink` with a fresh one attached to the current output stream.
+    fn replace_sink(&mut self) -> Result<(), DeezerError> {
+        self.source_active.store(false, Ordering::Release);
+        self.sink.stop();
+
+        let (sink, queue_rx) = Sink::new_idle();
+        let sink_output = Arc::new(Mutex::new(queue_rx));
+        let source_active = Arc::new(AtomicBool::new(true));
+
+        if let Err(first_err) = self.stream_handle.play_raw(SwitchableSource::new(
+            Arc::clone(&sink_output),
+            Arc::clone(&source_active),
+        )) {
+            // Stream handle died (e.g. audio device unplugged): reopen and retry once.
+            #[cfg(windows)]
+            {
+                warn!(err = %first_err, "Audio output stream handle lost; reopening default device");
+                self.active_device_id = None;
+                self.sync_output_device_now();
+                self.stream_handle
+                    .play_raw(SwitchableSource::new(
+                        Arc::clone(&sink_output),
+                        Arc::clone(&source_active),
+                    ))
+                    .map_err(|e| DeezerError::Playback(e.to_string()))?;
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(DeezerError::Playback(first_err.to_string()));
+            }
+        }
+
+        self.sink = sink;
+        self.sink_output = sink_output;
+        self.source_active = source_active;
+        Ok(())
     }
 
     pub fn state(&self) -> Arc<Mutex<PlayerState>> {
@@ -205,10 +579,11 @@ impl PlayerEngine {
             old.cancel();
         }
 
+        // Ensure we are playing on the current default audio output (e.g. newly connected Bluetooth).
+        self.sync_output_device_now();
+
         // Clear the current sink and create a fresh one (Sink can't be reused after stop)
-        self.sink.stop();
-        self.sink =
-            Sink::try_new(&self.stream_handle).map_err(|e| DeezerError::Playback(e.to_string()))?;
+        self.replace_sink()?;
         self.sink.set_volume(current_volume);
         self.sink.append(source);
         self.sink.play();
@@ -239,14 +614,15 @@ impl PlayerEngine {
         debug!("Paused");
     }
 
-    pub fn resume(&self) {
+    pub fn resume(&mut self) {
+        self.sync_output_device_now();
         self.sink.play();
         let mut state = self.state.lock().unwrap();
         state.status = PlaybackStatus::Playing;
         debug!("Resumed");
     }
 
-    pub fn toggle_pause(&self) {
+    pub fn toggle_pause(&mut self) {
         let status = self.state.lock().unwrap().status;
         match status {
             PlaybackStatus::Playing => self.pause(),
@@ -260,10 +636,9 @@ impl PlayerEngine {
         if let Some(stream) = self.stream.take() {
             stream.cancel();
         }
-        self.sink.stop();
         // Recreate sink for future use
-        if let Ok(new_sink) = Sink::try_new(&self.stream_handle) {
-            self.sink = new_sink;
+        if let Err(e) = self.replace_sink() {
+            warn!(err = %e, "Failed to recreate sink on stop");
         }
         let mut state = self.state.lock().unwrap();
         state.status = PlaybackStatus::Stopped;
@@ -389,5 +764,42 @@ impl PlayerEngine {
         let err = self.stream.as_ref()?.error()?;
         self.stream = None;
         Some(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+
+    #[test]
+    fn switchable_source_hands_off_samples_without_loss() {
+        let (sink, queue_rx) = Sink::new_idle();
+        let samples = vec![0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6];
+        sink.append(SamplesBuffer::new(1, 44_100, samples.clone()));
+        sink.play();
+
+        let shared = Arc::new(Mutex::new(queue_rx));
+        let active_a = Arc::new(AtomicBool::new(true));
+        let mut consumer_a = SwitchableSource::new(Arc::clone(&shared), Arc::clone(&active_a));
+
+        // First consumer reads the first two samples.
+        let s0 = consumer_a.next().unwrap();
+        let s1 = consumer_a.next().unwrap();
+        assert!((s0 - 0.1).abs() < 1e-5);
+        assert!((s1 - 0.2).abs() < 1e-5);
+
+        // Simulate hot-swapping OutputStream: deactivate consumer A, attach consumer B.
+        active_a.store(false, Ordering::Release);
+        assert_eq!(consumer_a.next(), None);
+
+        let active_b = Arc::new(AtomicBool::new(true));
+        let mut consumer_b = SwitchableSource::new(Arc::clone(&shared), Arc::clone(&active_b));
+
+        // Second consumer continues right at sample 3.
+        let s2 = consumer_b.next().unwrap();
+        let s3 = consumer_b.next().unwrap();
+        assert!((s2 - 0.3).abs() < 1e-5);
+        assert!((s3 - 0.4).abs() < 1e-5);
     }
 }

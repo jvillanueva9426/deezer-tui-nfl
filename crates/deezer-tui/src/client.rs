@@ -2484,6 +2484,11 @@ impl Client {
         }
         drop(update_tx); // Drop our copy so the channel closes when the task finishes
 
+        // Mark this connection as an interactive TUI window (not a one-shot CLI
+        // invocation) so the Windows daemon hides its system tray icon while
+        // the terminal UI is open and shows it again when the window closes.
+        let _ = self.send_cmd(&Command::AttachUi).await;
+
         // Wait for initial snapshot from daemon before drawing anything.
         // This avoids a brief flash of the Login screen when the user is already logged in.
         match tokio::time::timeout(Duration::from_secs(3), self.server_rx.recv()).await {
@@ -2784,7 +2789,15 @@ impl Client {
         restore_terminal();
 
         if send_shutdown {
-            let _ = self.send_cmd(&Command::Shutdown).await;
+            if self.send_cmd(&Command::Shutdown).await.is_ok() {
+                // Wait for the daemon to process Shutdown and close the IPC
+                // connection (especially important on Windows Named Pipes so
+                // closing the handle doesn't drop the command in flight).
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    while let Some(Ok(_)) = self.server_rx.recv().await {}
+                })
+                .await;
+            }
         } else if detached {
             eprintln!("{}", t().detach_message);
         }

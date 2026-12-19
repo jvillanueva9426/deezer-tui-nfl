@@ -50,8 +50,8 @@ Linux and macOS compatibility is fully preserved. See [Tatayoyoh/deezer-tui](htt
 ## What's Added for Windows
 
 - **Native Windows Named Pipes IPC (`\\.\pipe\deezer-tui-*`)**: replaces Unix domain sockets for client/daemon and CLI communication, with remote clients rejected.
-- **Detached Background Daemon**: spawns cleanly in the background (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`) so music keeps playing even after detaching (`Ctrl+Z` / `Ctrl+C`) or closing the terminal window.
-- **Native WASAPI Audio Output**: built-in playback via `rodio` / `cpal` and pure-Rust MP3/FLAC decoding via `symphonia` — no `mpv`, `vlc`, `ffmpeg`, or WSL2 needed.
+- **Detached Background Daemon & Windows System Tray**: spawns cleanly in the background (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`). Closing the terminal window (`X`) or detaching (`Ctrl+Z` / `Ctrl+C`) places **Deezer TUI** in the Windows system tray (hidden icons) so you can click to reopen the player or control playback; quitting inside `deezer-tui` (`Ctrl+Q`, Settings → Quit, or `deezer-tui -q`) shuts down playback and exits completely.
+- **Native WASAPI Audio Output with Live Device Switching**: built-in playback via `rodio` / `cpal` and pure-Rust MP3/FLAC decoding via `symphonia` — no `mpv`, `vlc`, `ffmpeg`, or WSL2 needed. Automatically follows Windows default multimedia output changes (such as connecting/disconnecting Bluetooth headphones or speakers) without interrupting the current track.
 - **Windows Streaming Cache**: anonymous cache files backed by `FILE_FLAG_DELETE_ON_CLOSE` and positional `seek_read`/`seek_write` I/O.
 - **One-Click Browser Login**: opens your default Windows browser (`rundll32`) and registers a temporary per-user `deezer://` protocol handler in `HKCU\Software\Classes\deezer` (no admin rights needed, cleanly restored afterward), plus `Ctrl+V` paste fallback.
 - **Automatic Windows Language Detection**: detects your Windows locale via `GetUserDefaultLocaleName`.

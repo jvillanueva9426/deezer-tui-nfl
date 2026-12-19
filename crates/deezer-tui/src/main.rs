@@ -11,6 +11,8 @@ mod release_notes;
 mod self_update;
 mod terminal_text;
 mod theme;
+#[cfg(windows)]
+mod tray;
 mod ui;
 mod web_login;
 

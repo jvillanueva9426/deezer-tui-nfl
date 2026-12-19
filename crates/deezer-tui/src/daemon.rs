@@ -528,9 +528,19 @@ impl Daemon {
         type ClientWriters =
             Arc<tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<IpcWriteHalf>>>>>;
         let clients: ClientWriters = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let mut ui_clients: HashSet<u64> = HashSet::new();
         let mut next_client_id: u64 = 0;
         let (client_cmd_tx, mut client_cmd_rx) =
             tokio::sync::mpsc::unbounded_channel::<(u64, Option<Command>)>();
+
+        // Windows system tray ("hidden icons"): stays hidden while an interactive
+        // TUI window is attached, appears as soon as the terminal closes/detaches
+        // so the user can click to reopen Deezer TUI or quit completely.
+        let (tray_cmd_tx, mut tray_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        #[cfg(windows)]
+        let mut tray = crate::tray::TrayHandle::spawn(tray_cmd_tx);
+        #[cfg(not(windows))]
+        drop(tray_cmd_tx);
 
         // Register the MPRIS D-Bus media player (Linux desktops). Commands from
         // media keys / now-playing widgets arrive on `mpris_cmd_rx` and are fed
@@ -614,27 +624,79 @@ impl Daemon {
                     match maybe_cmd {
                         Some(command) => {
                             debug!(client_id = id, ?command, "Received command");
+                            let is_attach = matches!(command, Command::AttachUi);
                             let should_shutdown = matches!(command, Command::Shutdown);
-                            let silent = matches!(command, Command::SaveViewMemory { .. });
+                            let silent = matches!(
+                                command,
+                                Command::SaveViewMemory { .. } | Command::AttachUi
+                            );
+                            if is_attach {
+                                ui_clients.insert(id);
+                                #[cfg(windows)]
+                                if let Some(ref tray) = tray {
+                                    tray.set_visible(false);
+                                }
+                            }
                             self.handle_command(command);
+
+                            if should_shutdown {
+                                info!("Shutdown requested, exiting daemon");
+                                if let Some(mut engine) = self.engine.take() {
+                                    engine.stop();
+                                }
+                                break;
+                            }
 
                             if !silent {
                                 // Broadcast snapshot to all clients
                                 let snap = self.snapshot();
+                                #[cfg(windows)]
+                                if let Some(ref tray) = tray {
+                                    let (tip, playing) = tray_status_from_snapshot(&snap);
+                                    tray.update_status(tip, playing);
+                                }
                                 broadcast_snapshot(&clients, snap).await;
                                 self.mpris_refresh().await;
-                            }
-
-                            if should_shutdown {
-                                info!("Shutdown requested, exiting daemon");
-                                break;
                             }
                         }
                         None => {
                             info!(client_id = id, "Client disconnected");
                             clients.lock().await.remove(&id);
+                            if ui_clients.remove(&id) && ui_clients.is_empty() {
+                                #[cfg(windows)]
+                                if let Some(ref tray) = tray {
+                                    let snap = self.snapshot();
+                                    let (tip, playing) = tray_status_from_snapshot(&snap);
+                                    tray.update_status(tip, playing);
+                                    tray.set_visible(true);
+                                }
+                            }
                         }
                     }
+                }
+
+                // Command received from the Windows system tray menu
+                Some(command) = tray_cmd_rx.recv() => {
+                    debug!(?command, "Received system tray command");
+                    let should_shutdown = matches!(command, Command::Shutdown);
+                    self.handle_command(command);
+
+                    if should_shutdown {
+                        info!("Shutdown requested via system tray, exiting daemon");
+                        if let Some(mut engine) = self.engine.take() {
+                            engine.stop();
+                        }
+                        break;
+                    }
+
+                    let snap = self.snapshot();
+                    #[cfg(windows)]
+                    if let Some(ref tray) = tray {
+                        let (tip, playing) = tray_status_from_snapshot(&snap);
+                        tray.update_status(tip, playing);
+                    }
+                    broadcast_snapshot(&clients, snap).await;
+                    self.mpris_refresh().await;
                 }
 
                 // Command received from the MPRIS D-Bus interface (media keys, etc.)
@@ -643,14 +705,17 @@ impl Daemon {
                     let should_shutdown = matches!(command, Command::Shutdown);
                     self.handle_command(command);
 
+                    if should_shutdown {
+                        info!("Shutdown requested via MPRIS, exiting daemon");
+                        if let Some(mut engine) = self.engine.take() {
+                            engine.stop();
+                        }
+                        break;
+                    }
+
                     let snap = self.snapshot();
                     broadcast_snapshot(&clients, snap).await;
                     self.mpris_refresh().await;
-
-                    if should_shutdown {
-                        info!("Shutdown requested via MPRIS, exiting daemon");
-                        break;
-                    }
                 }
 
                 // Tick: update position, auto-advance, process async results
@@ -660,6 +725,11 @@ impl Daemon {
 
                     // Broadcast periodic snapshot to all clients
                     let snap = self.snapshot();
+                    #[cfg(windows)]
+                    if let Some(ref tray) = tray {
+                        let (tip, playing) = tray_status_from_snapshot(&snap);
+                        tray.update_status(tip, playing);
+                    }
                     broadcast_snapshot(&clients, snap).await;
                     self.mpris_refresh().await;
                 }
@@ -667,6 +737,11 @@ impl Daemon {
         }
 
         // Cleanup
+        #[cfg(windows)]
+        if let Some(ref mut tray) = tray {
+            tray.shutdown();
+        }
+        clients.lock().await.clear();
         listener.cleanup();
         let _ = std::fs::remove_file(&pid_file);
         info!("Daemon stopped");
@@ -916,7 +991,7 @@ impl Daemon {
                 }
             }
             Command::TogglePause => {
-                if let Some(ref engine) = self.engine {
+                if let Some(ref mut engine) = self.engine {
                     engine.toggle_pause();
                 }
             }
@@ -1420,7 +1495,7 @@ impl Daemon {
             Command::SaveViewMemory { memory } => {
                 self.view_memory = *memory;
             }
-            Command::Shutdown => {
+            Command::AttachUi | Command::Shutdown => {
                 // Handled in the main loop
             }
         }
@@ -3152,7 +3227,7 @@ impl Daemon {
 
     /// Resume playback from pause.
     fn resume_playback(&mut self) {
-        if let Some(ref engine) = self.engine {
+        if let Some(ref mut engine) = self.engine {
             engine.resume();
         }
     }
@@ -4290,6 +4365,11 @@ impl Daemon {
     }
 
     fn on_tick(&mut self) {
+        // Keep audio output synced with the Windows default device (e.g. Bluetooth).
+        if let Some(engine) = self.engine.as_mut() {
+            engine.sync_output_device();
+        }
+
         // The queued track took over without a gap: move the queue along.
         // play_next lands on that track, which start_play_track recognizes.
         if self
@@ -4745,6 +4825,23 @@ fn keep_offline_tracks(
     let total = tracks.len();
     tracks.retain(|t| saved.contains(&t.track_id) || index.has_track(&t.track_id));
     total
+}
+
+/// Format the Windows system tray hover tooltip and playing flag from a
+/// `DaemonSnapshot`.
+#[cfg(windows)]
+fn tray_status_from_snapshot(snap: &DaemonSnapshot) -> (String, bool) {
+    let is_playing = snap.status == PlaybackStatus::Playing;
+    let tooltip = match (&snap.status, &snap.current_track) {
+        (PlaybackStatus::Playing, Some(track)) => {
+            format!("Deezer TUI — ▶ {} — {}", track.title, track.artist)
+        }
+        (PlaybackStatus::Paused, Some(track)) => {
+            format!("Deezer TUI — ⏸ {} — {}", track.title, track.artist)
+        }
+        _ => "Deezer TUI".to_string(),
+    };
+    (tooltip, is_playing)
 }
 
 /// The offline index, cleared of audio files left by downloads a previous

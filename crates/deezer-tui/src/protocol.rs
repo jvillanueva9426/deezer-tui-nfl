@@ -212,6 +212,10 @@ pub enum Command {
     SetQuality { quality: AudioQuality },
     /// Replace the equalizer settings (applied live, persisted to config).
     SetEqualizer { settings: EqSettings },
+    /// Identify this IPC connection as an interactive TUI window (not a
+    /// one-shot CLI invocation). Used on Windows to hide/show the system tray
+    /// icon only when interactive TUI windows open or close.
+    AttachUi,
     /// Graceful shutdown — daemon exits.
     Shutdown,
 }
