@@ -9,7 +9,7 @@
 <div align="center">
     <img src="assets/logo.png" alt="Deezer TUI logo"/>
     <br>
-    <h3>Native Windows port of Deezer TUI — written 100% in Rust (no WSL2 required)</h3>
+    <h3>Native Windows port of Deezer TUI — written in Rust (no WSL2 required)</h3>
     <p><em>Tired of using 300 MB of RAM just to play music on Windows?</em></p>
     <div align="center">
         Native Windows 10 / 11 executable &amp; <code>.msi</code> installer<br>
