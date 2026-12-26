@@ -155,8 +155,21 @@ impl OfflineIndex {
         removed
     }
 
+    /// Validate that a track ID is safe to use as a filename (prevents path traversal).
+    /// Deezer track IDs are ASCII digits, optionally prefixed with `-` for user-uploaded MP3s.
+    fn validate_track_id(track_id: &str) -> Result<(), DeezerError> {
+        let digits = track_id.strip_prefix('-').unwrap_or(track_id);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DeezerError::Api(format!(
+                "Invalid track_id for offline storage: {track_id:?}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Save audio data to disk for a track.
     pub fn save_track_audio(track_id: &str, audio_data: &[u8]) -> Result<(), DeezerError> {
+        Self::validate_track_id(track_id)?;
         let dir = Self::tracks_dir()
             .ok_or_else(|| DeezerError::Api("Could not determine data directory".into()))?;
         fs::create_dir_all(&dir)
@@ -169,6 +182,7 @@ impl OfflineIndex {
 
     /// Load audio data from disk for a track.
     pub fn load_track_audio(track_id: &str) -> Result<Vec<u8>, DeezerError> {
+        Self::validate_track_id(track_id)?;
         let dir = Self::tracks_dir()
             .ok_or_else(|| DeezerError::Api("Could not determine data directory".into()))?;
         let path = dir.join(format!("{track_id}.audio"));
@@ -177,6 +191,9 @@ impl OfflineIndex {
 
     /// Remove a track's audio file from disk.
     fn remove_track_file(track_id: &str) {
+        if Self::validate_track_id(track_id).is_err() {
+            return;
+        }
         if let Some(dir) = Self::tracks_dir() {
             let _ = fs::remove_file(dir.join(format!("{track_id}.audio")));
         }

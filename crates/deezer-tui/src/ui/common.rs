@@ -186,12 +186,14 @@ pub fn heart_style() -> Style {
 /// consistent with the rest of the app.
 pub fn shortcut_hint(text: &'static str) -> Line<'static> {
     // "[key] label": chip the bracket contents, dim the rest.
-    if let Some(close) = text.find(']') {
-        let open = text.find('[').map_or(0, |i| i + 1);
-        return Line::from(vec![
-            Span::styled(&text[open..close], Theme::shortcut_key()),
-            Span::styled(&text[close + 1..], Theme::dim()),
-        ]);
+    if let Some(open) = text.find('[') {
+        if let Some(close_rel) = text[open + 1..].find(']') {
+            let close = open + 1 + close_rel;
+            return Line::from(vec![
+                Span::styled(&text[open + 1..close], Theme::shortcut_key()),
+                Span::styled(&text[close + 1..], Theme::dim()),
+            ]);
+        }
     }
     // Bare "key label": chip up to the first space.
     if let Some(sp) = text.find(' ') {
@@ -305,11 +307,25 @@ pub fn render_logo(frame: &mut Frame, area: Rect) {
     // const LOGO_H: u16 = 9;
     const LOGO_W: u16 = 44;
     const LOGO_H: u16 = 7;
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = LOGO_W.min(area.width);
+    let height = LOGO_H.min(area.height);
+    let max_x = area.x.saturating_add(area.width.saturating_sub(width));
     let logo_area = Rect {
-        x: area.x + (area.width.saturating_sub(LOGO_W)) / 2 + 2,
-        y: area.y + (area.height.saturating_sub(LOGO_H)) / 2 - 1,
-        width: LOGO_W.min(area.width),
-        height: LOGO_H.min(area.height),
+        x: area
+            .x
+            .saturating_add((area.width.saturating_sub(LOGO_W)) / 2)
+            .saturating_add(2)
+            .min(max_x),
+        y: area
+            .y
+            .saturating_add((area.height.saturating_sub(LOGO_H)) / 2)
+            .saturating_sub(1)
+            .max(area.y),
+        width,
+        height,
     };
     frame.render_widget(deezer_logo(), logo_area);
 }

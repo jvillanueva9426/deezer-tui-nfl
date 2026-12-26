@@ -110,7 +110,7 @@ impl TrayHandle {
     /// Show or hide the Deezer TUI icon in the Windows notification area.
     pub fn set_visible(&self, visible: bool) {
         let changed = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.visible == visible {
                 false
             } else {
@@ -126,7 +126,7 @@ impl TrayHandle {
     /// Update the hover tooltip and play/pause menu label.
     pub fn update_status(&self, tooltip: String, is_playing: bool) {
         let should_sync = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.tooltip == tooltip && st.is_playing == is_playing {
                 false
             } else {
@@ -172,9 +172,9 @@ struct WindowCtx {
     state: Arc<Mutex<SharedTrayState>>,
     cmd_tx: UnboundedSender<Command>,
     icon: HICON,
-    icon_added: bool,
+    icon_added: std::cell::Cell<bool>,
     taskbar_created_msg: u32,
-    last_reopen: Option<Instant>,
+    last_reopen: std::cell::Cell<Option<Instant>>,
 }
 
 fn run_tray_loop(
@@ -224,9 +224,9 @@ fn run_tray_loop(
             state,
             cmd_tx,
             icon,
-            icon_added: false,
+            icon_added: std::cell::Cell::new(false),
             taskbar_created_msg,
-            last_reopen: None,
+            last_reopen: std::cell::Cell::new(None),
         });
         let ctx_ptr = Box::into_raw(ctx);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
@@ -234,15 +234,16 @@ fn run_tray_loop(
         let _ = ready_tx.send(Some(hwnd.0 as isize));
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        // `GetMessageW` returns > 0 for messages, 0 for WM_QUIT, and -1 on error.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
         // Ensure the icon is removed and free WindowCtx cleanly.
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        let mut ctx = Box::from_raw(ctx_ptr);
-        remove_tray_icon(hwnd, &mut ctx);
+        let ctx = Box::from_raw(ctx_ptr);
+        remove_tray_icon(hwnd, &ctx);
     }
 }
 
@@ -269,55 +270,62 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
-    if ctx_ptr.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let ctx = &mut *ctx_ptr;
-
-    if msg == WM_TRAY_SYNC {
-        sync_tray_icon(hwnd, ctx);
-        return LRESULT(0);
-    }
-
-    if msg == WM_TRAY_SHUTDOWN {
-        remove_tray_icon(hwnd, ctx);
-        let _ = DestroyWindow(hwnd);
-        return LRESULT(0);
-    }
-
-    if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
-        // Explorer restarted: re-register the icon if it should be visible.
-        ctx.icon_added = false;
-        sync_tray_icon(hwnd, ctx);
-        return LRESULT(0);
-    }
-
-    if msg == WM_TRAY_CALLBACK {
-        let event = (lparam.0 as u32) & 0xFFFF;
-        match event {
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                reopen_tui_window(ctx);
-            }
-            WM_RBUTTONUP | WM_CONTEXTMENU => {
-                show_context_menu(hwnd, ctx);
-            }
-            _ => {}
+    // Never unwind across the Win32 `extern "system"` FFI boundary.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowCtx;
+        if ctx_ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-        return LRESULT(0);
-    }
+        // Shared reference only: TrackPopupMenu runs a nested modal message loop
+        // that can re-enter `tray_wnd_proc` on the same thread, so `&mut` here
+        // would be Undefined Behavior due to aliasing.
+        let ctx = &*ctx_ptr;
 
-    if msg == WM_DESTROY {
-        remove_tray_icon(hwnd, ctx);
-        PostQuitMessage(0);
-        return LRESULT(0);
-    }
+        if msg == WM_TRAY_SYNC {
+            sync_tray_icon(hwnd, ctx);
+            return LRESULT(0);
+        }
 
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+        if msg == WM_TRAY_SHUTDOWN {
+            remove_tray_icon(hwnd, ctx);
+            let _ = DestroyWindow(hwnd);
+            return LRESULT(0);
+        }
+
+        if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
+            // Explorer restarted: re-register the icon if it should be visible.
+            ctx.icon_added.set(false);
+            sync_tray_icon(hwnd, ctx);
+            return LRESULT(0);
+        }
+
+        if msg == WM_TRAY_CALLBACK {
+            let event = (lparam.0 as u32) & 0xFFFF;
+            match event {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    reopen_tui_window(ctx);
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    show_context_menu(hwnd, ctx);
+                }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+
+        if msg == WM_DESTROY {
+            remove_tray_icon(hwnd, ctx);
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| LRESULT(0))
 }
 
-unsafe fn sync_tray_icon(hwnd: HWND, ctx: &mut WindowCtx) {
-    let snapshot = ctx.state.lock().unwrap().clone();
+unsafe fn sync_tray_icon(hwnd: HWND, ctx: &WindowCtx) {
+    let snapshot = ctx.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if !snapshot.visible {
         remove_tray_icon(hwnd, ctx);
         return;
@@ -334,9 +342,9 @@ unsafe fn sync_tray_icon(hwnd: HWND, ctx: &mut WindowCtx) {
     };
     copy_tooltip_wide(&snapshot.tooltip, &mut nid.szTip);
 
-    if !ctx.icon_added {
+    if !ctx.icon_added.get() {
         if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-            ctx.icon_added = true;
+            ctx.icon_added.set(true);
             debug!("Windows tray icon shown");
         } else {
             warn!("Shell_NotifyIconW(NIM_ADD) failed");
@@ -346,8 +354,8 @@ unsafe fn sync_tray_icon(hwnd: HWND, ctx: &mut WindowCtx) {
     }
 }
 
-unsafe fn remove_tray_icon(hwnd: HWND, ctx: &mut WindowCtx) {
-    if !ctx.icon_added {
+unsafe fn remove_tray_icon(hwnd: HWND, ctx: &WindowCtx) {
+    if !ctx.icon_added.get() {
         return;
     }
     let nid = NOTIFYICONDATAW {
@@ -357,17 +365,17 @@ unsafe fn remove_tray_icon(hwnd: HWND, ctx: &mut WindowCtx) {
         ..Default::default()
     };
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-    ctx.icon_added = false;
+    ctx.icon_added.set(false);
     debug!("Windows tray icon hidden");
 }
 
-unsafe fn show_context_menu(hwnd: HWND, ctx: &mut WindowCtx) {
+unsafe fn show_context_menu(hwnd: HWND, ctx: &WindowCtx) {
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
 
     let s = t();
-    let is_playing = ctx.state.lock().unwrap().is_playing;
+    let is_playing = ctx.state.lock().unwrap_or_else(|e| e.into_inner()).is_playing;
     let toggle_label = if is_playing { s.tray_pause } else { s.tray_play };
 
     let open_w = encode_wide_null(s.tray_open);
@@ -422,14 +430,15 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &mut WindowCtx) {
 /// Launch a fresh interactive terminal running `deezer-tui.exe` so the user
 /// returns to their live player session. Prefers the dedicated transparent
 /// Windows Terminal profile ("Deezer TUI") when `wt.exe` is installed.
-fn reopen_tui_window(ctx: &mut WindowCtx) {
+fn reopen_tui_window(ctx: &WindowCtx) {
     if ctx
         .last_reopen
+        .get()
         .is_some_and(|t| t.elapsed() < REOPEN_DEBOUNCE)
     {
         return;
     }
-    ctx.last_reopen = Some(Instant::now());
+    ctx.last_reopen.set(Some(Instant::now()));
 
     // Prefer launching through Windows Terminal's dedicated transparent profile
     // so reopening from the system tray keeps the Dark Glass / acrylic look.

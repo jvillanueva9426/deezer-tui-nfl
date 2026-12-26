@@ -2811,9 +2811,9 @@ pub fn detect_locale() -> Locale {
 
     let lang_str = lang_str.unwrap_or_default();
 
-    // Parse: strip encoding (e.g., ".UTF-8"), take first 2 chars
+    // Parse: strip encoding (e.g., ".UTF-8"), take first 2 chars safely (UTF-8 aware)
     let code = lang_str.split('.').next().unwrap_or("");
-    let lang = if code.len() >= 2 { &code[..2] } else { code };
+    let lang: String = code.chars().take(2).collect();
 
     match lang.to_ascii_lowercase().as_str() {
         "fr" => Locale::French,

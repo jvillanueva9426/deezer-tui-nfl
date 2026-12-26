@@ -31,6 +31,13 @@ pub fn enabled(skip_update_check: bool) -> bool {
 /// `/usr/local/bin` are not theirs. `current_exe` is the resolved path, so a
 /// Homebrew symlink in `/usr/local/bin` shows up under its `Cellar`.
 fn installed_by_package_manager(exe: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let exe_lower = exe.to_string_lossy().to_ascii_lowercase();
+        if exe_lower.contains("\\program files\\") || exe_lower.contains("\\program files (x86)\\") {
+            return true;
+        }
+    }
     const PREFIXES: [&str; 11] = [
         "/usr/bin",
         "/usr/sbin",
@@ -47,18 +54,27 @@ fn installed_by_package_manager(exe: &Path) -> bool {
     PREFIXES.iter().any(|prefix| exe.starts_with(prefix))
 }
 
+#[cfg(feature = "self-update")]
+const RELEASE_REPO: &str = "jvillanueva9426/deezer-tui-nfl";
+#[cfg(feature = "self-update")]
+const MAX_UPDATE_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
+
 /// Check GitHub for a newer release. Returns (version, download_url) if newer.
 #[cfg(feature = "self-update")]
 pub async fn check() -> Option<(String, String)> {
-    let url = "https://api.github.com/repos/Tatayoyoh/deezer-tui/releases/latest";
+    let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases/latest");
 
     let client = reqwest::Client::builder()
         .user_agent("deezer-tui")
+        .https_only(true)
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .ok()?;
 
-    let resp = client.get(url).send().await.ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
     let json: serde_json::Value = resp.json().await.ok()?;
 
     let tag = json["tag_name"].as_str()?;
@@ -117,18 +133,35 @@ fn version_is_newer(remote: &str, current: &str) -> bool {
 /// another user could plant a file or symlink before `sudo` runs.
 #[cfg(feature = "self-update")]
 pub async fn install(download_url: &str) -> Result<PathBuf> {
+    let expected_prefix = format!("https://github.com/{RELEASE_REPO}/releases/download/");
+    if !download_url.starts_with(&expected_prefix) {
+        anyhow::bail!("Refusing to download update from untrusted URL");
+    }
+
     let current_exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("Cannot determine current binary path: {e}"))?;
 
     let client = reqwest::Client::builder()
         .user_agent("deezer-tui")
+        .https_only(true)
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
-    let resp = client.get(download_url).send().await?;
+    let mut resp = client.get(download_url).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("Download failed: HTTP {}", resp.status());
     }
-    let bytes = resp.bytes().await?;
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_UPDATE_BYTES {
+            anyhow::bail!("Update binary exceeds maximum allowed size ({len} bytes)");
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if bytes.len() + chunk.len() > MAX_UPDATE_BYTES {
+            anyhow::bail!("Update binary exceeds maximum allowed size");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     let exe_dir = current_exe
         .parent()
@@ -248,10 +281,11 @@ fn sudo_install(staged: &Path, target: &Path) -> Result<()> {
         .open("/dev/tty")
         .map_err(|e| anyhow::anyhow!("Cannot open /dev/tty for sudo output: {e}"))?;
 
-    let status = std::process::Command::new("sudo")
-        .arg("install")
+    let status = std::process::Command::new("/usr/bin/sudo")
+        .arg("/usr/bin/install")
         .arg("-m")
         .arg("755")
+        .arg("--")
         .arg(staged)
         .arg(target)
         .stdin(std::process::Stdio::from(tty_in))

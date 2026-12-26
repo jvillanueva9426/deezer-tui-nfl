@@ -194,9 +194,42 @@ mod windows_audio {
         eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
-        STGM_READ,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED, STGM_READ,
     };
+
+    /// RAII guard balancing `CoInitializeEx` with `CoUninitialize` whenever
+    /// COM initialization succeeded (`S_OK` or `S_FALSE`).
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init_multithreaded() -> Self {
+            // `hr.is_ok()` is true for S_OK and S_FALSE (both increment the
+            // per-thread COM refcount and must be paired with CoUninitialize).
+            // RPC_E_CHANGED_MODE is an error HRESULT and must NOT be uninitialized.
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// RAII guard freeing a `PWSTR` returned by COM via `CoTaskMemFree`.
+    struct CoTaskMemStr(windows::core::PWSTR);
+
+    impl Drop for CoTaskMemStr {
+        fn drop(&mut self) {
+            if !self.0 .0.is_null() {
+                unsafe { CoTaskMemFree(Some(self.0 .0 as *const _)) };
+            }
+        }
+    }
 
     /// Identity of the current Windows default multimedia output endpoint.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,11 +242,8 @@ mod windows_audio {
     /// Prefers `eMultimedia` (music/media playback — updated when Bluetooth
     /// headphones or speakers become active) and falls back to `eConsole`.
     pub fn default_render_endpoint() -> Option<EndpointInfo> {
+        let _com = ComGuard::init_multithreaded();
         unsafe {
-            // Safe to call repeatedly per thread; RPC_E_CHANGED_MODE means COM
-            // is already initialized on this thread with another apartment model.
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
 
@@ -222,10 +252,8 @@ mod windows_audio {
                 .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
                 .ok()?;
 
-            let id_pwstr = device.GetId().ok()?;
-            let id = id_pwstr.to_string().ok();
-            CoTaskMemFree(Some(id_pwstr.0 as *const _));
-            let id = id?;
+            let id_pwstr = CoTaskMemStr(device.GetId().ok()?);
+            let id = id_pwstr.0.to_string().ok()?;
 
             let name = device
                 .OpenPropertyStore(STGM_READ)

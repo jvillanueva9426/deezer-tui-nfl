@@ -41,9 +41,21 @@ impl DeezerClient {
         arl: &str,
         profile_id: Option<u64>,
     ) -> Result<Session, DeezerError> {
+        let arl = arl.trim();
+        if arl.is_empty()
+            || arl
+                .bytes()
+                .any(|b| !b.is_ascii_alphanumeric() && b != b'-' && b != b'_')
+        {
+            return Err(DeezerError::Auth(
+                "Invalid ARL token format (contains disallowed characters)".into(),
+            ));
+        }
         let cookie = format!("arl={arl}; Domain=.deezer.com; Path=/");
-        self.cookie_jar
-            .add_cookie_str(&cookie, &DEEZER_URL.parse().unwrap());
+        let url = DEEZER_URL
+            .parse()
+            .expect("DEEZER_URL constant must be a valid URL");
+        self.cookie_jar.add_cookie_str(&cookie, &url);
         let body = self.fetch_login_data().await?;
         let mut user_data = parse_user_data(&body, None)?;
         let family_admin = body["results"]["USER"]["MULTI_ACCOUNT"]["ENABLED"] == true

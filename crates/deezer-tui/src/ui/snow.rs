@@ -69,6 +69,7 @@ pub fn draw(frame: &mut Frame, area: Rect, protect: Option<Rect>) {
 
 fn paint_if_empty(
     buf: &mut Buffer,
+    area: Rect,
     px: u16,
     py: u16,
     protect: Option<Rect>,
@@ -77,6 +78,14 @@ fn paint_if_empty(
     fg: Color,
 ) {
     if protect.is_some_and(|p| p.contains(Position::new(px, py))) {
+        return;
+    }
+    // Avoid painting on a single space between words (e.g. "Ever Dream - Nightwish"):
+    // require both immediate horizontal neighbors inside `area` to also be blank.
+    if px > area.x && buf.cell((px - 1, py)).is_some_and(|c| c.symbol() != " ") {
+        return;
+    }
+    if px + 1 < area.right() && buf.cell((px + 1, py)).is_some_and(|c| c.symbol() != " ") {
         return;
     }
     if let Some(cell) = buf.cell_mut((px, py)) {
@@ -157,7 +166,7 @@ fn draw_at(frame: &mut Frame, area: Rect, protect: Option<Rect>, elapsed_secs: f
 
         let px = area.x + (fx as u16).min(area.width - 1);
         let py = area.y + (fy as u16).min(area.height - 1);
-        paint_if_empty(buf, px, py, protect, expected_bg, glyph, fg);
+        paint_if_empty(buf, area, px, py, protect, expected_bg, glyph, fg);
     }
 
     // 2. Subtle periodic firework bursts in the background
@@ -217,7 +226,7 @@ fn draw_at(frame: &mut Frame, area: Rect, protect: Option<Rect>, elapsed_secs: f
             if sx >= 0.0 && sx < w && sy >= 0.0 && sy < h {
                 let px = area.x + (sx as u16).min(area.width - 1);
                 let py = area.y + (sy as u16).min(area.height - 1);
-                paint_if_empty(buf, px, py, protect, expected_bg, glyph, fg);
+                paint_if_empty(buf, area, px, py, protect, expected_bg, glyph, fg);
             }
         }
     }

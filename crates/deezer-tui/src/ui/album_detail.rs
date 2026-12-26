@@ -187,7 +187,11 @@ fn draw_album_art(frame: &mut Frame, area: Rect) {
     let height = area.height;
 
     // Align art to the left
+    if width < 2 || height < 2 {
+        return;
+    }
     let art_area = Rect::new(area.x, area.y, width, height);
+    let inner_w = width.saturating_sub(2) as usize;
 
     let primary = Theme::primary();
     let dim_color = Theme::text_dim_color();
@@ -196,7 +200,7 @@ fn draw_album_art(frame: &mut Frame, area: Rect) {
     let mut lines = Vec::new();
 
     // Top border
-    let top = "┌".to_string() + &"─".repeat((width - 2) as usize) + "┐";
+    let top = "┌".to_string() + &"─".repeat(inner_w) + "┐";
     lines.push(Line::from(Span::styled(
         top,
         Style::default().fg(dim_color),
@@ -208,13 +212,13 @@ fn draw_album_art(frame: &mut Frame, area: Rect) {
 
     for i in 0..inner_h {
         let content = if i == mid.saturating_sub(1) {
-            format!("│{:^w$}│", "♫  ♪  ♫", w = (width - 2) as usize)
+            format!("│{:^w$}│", "♫  ♪  ♫", w = inner_w)
         } else if i == mid {
-            format!("│{:^w$}│", "♪  ♫  ♪", w = (width - 2) as usize)
+            format!("│{:^w$}│", "♪  ♫  ♪", w = inner_w)
         } else if i == mid + 1 {
-            format!("│{:^w$}│", "♫  ♪  ♫", w = (width - 2) as usize)
+            format!("│{:^w$}│", "♫  ♪  ♫", w = inner_w)
         } else {
-            format!("│{}│", " ".repeat((width - 2) as usize))
+            format!("│{}│", " ".repeat(inner_w))
         };
 
         let style = if i >= mid.saturating_sub(1) && i <= mid + 1 {
@@ -227,7 +231,7 @@ fn draw_album_art(frame: &mut Frame, area: Rect) {
     }
 
     // Bottom border
-    let bottom = "└".to_string() + &"─".repeat((width - 2) as usize) + "┘";
+    let bottom = "└".to_string() + &"─".repeat(inner_w) + "┘";
     lines.push(Line::from(Span::styled(
         bottom,
         Style::default().fg(dim_color),

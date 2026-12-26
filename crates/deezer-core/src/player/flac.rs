@@ -125,7 +125,7 @@ impl FlacDecoder {
     /// Decode from the packet holding the seek target and skip to the exact
     /// sample. The frame offset must be adjusted by the caller afterwards.
     fn refine_position(&mut self, seek_res: SeekedTo) -> Result<(), Error> {
-        let mut samples_to_pass = seek_res.required_ts - seek_res.actual_ts;
+        let mut samples_to_pass = seek_res.required_ts.saturating_sub(seek_res.actual_ts);
         let packet = loop {
             let candidate = self.format.next_packet()?;
             if candidate.dur() > samples_to_pass {
@@ -177,7 +177,8 @@ impl Source for FlacDecoder {
             _ => pos,
         };
         // Keep the next sample on the same channel.
-        let to_skip = self.current_frame_offset % self.channels() as usize;
+        let channels = (self.channels() as usize).max(1);
+        let to_skip = self.current_frame_offset % channels;
 
         let seek_res = self
             .format

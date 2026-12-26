@@ -623,7 +623,11 @@ impl Daemon {
                 Some((id, maybe_cmd)) = client_cmd_rx.recv() => {
                     match maybe_cmd {
                         Some(command) => {
-                            debug!(client_id = id, ?command, "Received command");
+                            if matches!(command, Command::Login { .. }) {
+                                debug!(client_id = id, "Received Login command (ARL redacted)");
+                            } else {
+                                debug!(client_id = id, ?command, "Received command");
+                            }
                             let is_attach = matches!(command, Command::AttachUi);
                             let should_shutdown = matches!(command, Command::Shutdown);
                             let silent = matches!(

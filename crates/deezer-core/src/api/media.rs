@@ -24,7 +24,6 @@ impl DeezerClient {
         debug!(
             track_id = %track.track_id,
             token_len = track_token.len(),
-            token_prefix = &track_token[..track_token.len().min(20)],
             "get_stream_url: track_token info"
         );
 
@@ -85,11 +84,13 @@ impl DeezerClient {
                 return Ok((url.to_string(), q));
             }
 
-            // Log the full response for debugging
+            // Log a bounded snippet of the response for debugging without dumping huge payloads.
+            let body_str = body.to_string();
+            let body_snippet: String = body_str.chars().take(240).collect();
             warn!(
                 quality = fmt,
                 track_id = %track.track_id,
-                response = %body,
+                response = %body_snippet,
                 "get_stream_url: no streaming URL in response"
             );
         }

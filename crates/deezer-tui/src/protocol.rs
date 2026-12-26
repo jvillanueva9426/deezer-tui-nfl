@@ -2,7 +2,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+/// Hard cap on a single newline-delimited JSON IPC message (16 MiB) to prevent
+/// unbounded memory allocation (OOM/DoS) from a peer that never sends `\n`.
+const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 use deezer_core::api::models::{
     AlbumData, AlbumDetail, ArtistDetail, ArtistSubTab, AudioQuality, DisplayItem, GenreDetail,
@@ -742,9 +746,16 @@ pub async fn read_line<T: for<'de> Deserialize<'de>, R: tokio::io::AsyncRead + U
     reader: &mut BufReader<R>,
 ) -> std::io::Result<Option<T>> {
     let mut line = String::new();
-    let n = reader.read_line(&mut line).await?;
+    let mut limited = reader.take(MAX_IPC_LINE_BYTES as u64 + 1);
+    let n = limited.read_line(&mut line).await?;
     if n == 0 {
         return Ok(None); // EOF — peer disconnected
+    }
+    if n > MAX_IPC_LINE_BYTES || !line.ends_with('\n') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC message exceeds maximum allowed size",
+        ));
     }
     let msg = serde_json::from_str(&line)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;

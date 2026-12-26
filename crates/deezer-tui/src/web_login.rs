@@ -24,6 +24,38 @@ const DESKTOP_FILE_NAME: &str = "deezer-tui-auth.desktop";
 #[cfg(target_os = "linux")]
 const MIME_TYPE: &str = "x-scheme-handler/deezer";
 
+/// RAII guard that always restores the previous URI handler and removes the
+/// temporary auth file when `login_via_browser` exits (normal return, error, or panic).
+struct UriHandlerGuard {
+    auth_file: PathBuf,
+    old_handler: Option<String>,
+}
+
+impl Drop for UriHandlerGuard {
+    fn drop(&mut self) {
+        cleanup_uri_handler(self.old_handler.as_deref());
+        let _ = fs::remove_file(&self.auth_file);
+    }
+}
+
+/// Handle an OS URI callback (`deezer-tui --auth-callback <auth_file> <url>`).
+/// Validates the ARL token purely in Rust (no shell / `.cmd` script) before
+/// writing it to the temporary auth file.
+pub fn handle_auth_callback(auth_file: &Path, raw_url: &str) -> Result<()> {
+    let valid_name = auth_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("deezer-tui-auth-"));
+    if !valid_name {
+        anyhow::bail!("Refusing to write auth callback to unexpected path");
+    }
+
+    if let Some(arl) = parse_arl(raw_url) {
+        fs::write(auth_file, arl)?;
+    }
+    Ok(())
+}
+
 /// Run the browser-based login flow. Returns `Some(arl)` on success, `None` if cancelled.
 ///
 /// This function is blocking and should be called with the terminal suspended
@@ -39,6 +71,10 @@ pub fn login_via_browser() -> Result<Option<String>> {
         .inspect_err(|e| warn!("Failed to set up URI handler: {e}"))
         .ok()
         .flatten();
+    let _guard = UriHandlerGuard {
+        auth_file: auth_file.clone(),
+        old_handler,
+    };
 
     // Open browser
     println!("\n  Opening browser for Deezer login...\n");
@@ -57,10 +93,6 @@ pub fn login_via_browser() -> Result<Option<String>> {
 
     // Wait for ARL from either the handler (file) or stdin (paste)
     let arl = wait_for_arl(&auth_file);
-
-    // Cleanup
-    cleanup_uri_handler(old_handler.as_deref());
-    let _ = fs::remove_file(&auth_file);
 
     match arl {
         Some(arl) => {
@@ -97,11 +129,7 @@ fn parse_arl(input: &str) -> Option<String> {
     if arl.len() >= 128 && arl.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(arl.to_string())
     } else {
-        debug!(
-            "Invalid ARL format: len={}, input='{}'",
-            arl.len(),
-            &trimmed[..trimmed.len().min(40)]
-        );
+        debug!("Invalid ARL format: len={}", arl.len());
         None
     }
 }
@@ -310,14 +338,6 @@ const WIN_REG_KEY: &str = r"HKCU\Software\Classes\deezer";
 const WIN_REG_CMD_KEY: &str = r"HKCU\Software\Classes\deezer\shell\open\command";
 
 #[cfg(target_os = "windows")]
-fn win_handler_script_path() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "deezer-tui-auth-handler-{}.cmd",
-        std::process::id()
-    ))
-}
-
-#[cfg(target_os = "windows")]
 fn query_win_reg_default(key: &str) -> Option<String> {
     let output = Command::new("reg")
         .args(["query", key, "/ve"])
@@ -348,14 +368,14 @@ fn setup_uri_handler(auth_file: &Path) -> Result<Option<String>> {
     let old_handler = query_win_reg_default(WIN_REG_CMD_KEY);
     debug!("Previous deezer:// handler (Windows): {:?}", old_handler);
 
-    let script_path = win_handler_script_path();
-    let script_content = format!(
-        "@echo off\r\nsetlocal\r\nset \"URL=%~1\"\r\necho %URL%>\"{}\"\r\n",
+    // Invoke our own binary directly (never a .cmd batch file) so untrusted
+    // `deezer://` URLs can never trigger cmd.exe command injection.
+    let exe = std::env::current_exe().context("Failed to locate current executable")?;
+    let cmd_value = format!(
+        "\"{}\" --auth-callback \"{}\" \"%1\"",
+        exe.display(),
         auth_file.display()
     );
-    fs::write(&script_path, &script_content).context("Failed to write Windows handler script")?;
-
-    let cmd_value = format!("\"{}\" \"%1\"", script_path.display());
 
     Command::new("reg")
         .args(["add", WIN_REG_KEY, "/ve", "/d", "URL:Deezer Protocol", "/f"])
@@ -376,8 +396,6 @@ fn setup_uri_handler(auth_file: &Path) -> Result<Option<String>> {
 
 #[cfg(target_os = "windows")]
 fn cleanup_uri_handler(old_handler: Option<&str>) {
-    let _ = fs::remove_file(win_handler_script_path());
-
     if let Some(handler) = old_handler {
         let _ = Command::new("reg")
             .args(["add", WIN_REG_CMD_KEY, "/ve", "/d", handler, "/f"])

@@ -45,6 +45,10 @@ mod platform {
                 std::fs::create_dir_all(parent)?;
             }
             let inner = UnixListener::bind(&path)?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
             Ok(Self { inner, path })
         }
 
@@ -162,12 +166,57 @@ mod platform {
     }
 
     impl IpcListener {
+        /// Create a Named Pipe server instance restricted to the current user
+        /// (`D:P(A;;GA;;;OW)` — protected DACL granting full access only to the owner).
+        fn create_restricted_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+            use windows::core::w;
+            use windows::Win32::Foundation::{LocalFree, HLOCAL};
+            use windows::Win32::Security::Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            };
+            use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            // Protected DACL: Owner (current user) gets Generic All; no other local users.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    w!("D:P(A;;GA;;;OW)"),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+            };
+
+            let mut opts = ServerOptions::new();
+            opts.reject_remote_clients(true);
+            if first {
+                opts.first_pipe_instance(true);
+            }
+
+            if ok.is_ok() && !sd.0.is_null() {
+                let mut sa = SECURITY_ATTRIBUTES {
+                    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: sd.0,
+                    bInheritHandle: false.into(),
+                };
+                let res = unsafe {
+                    opts.create_with_security_attributes_raw(
+                        name,
+                        (&mut sa as *mut SECURITY_ATTRIBUTES).cast(),
+                    )
+                };
+                unsafe {
+                    let _ = LocalFree(HLOCAL(sd.0));
+                }
+                res
+            } else {
+                opts.create(name)
+            }
+        }
+
         pub fn bind() -> io::Result<Self> {
             let name = pipe_name();
-            let server = ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create(&name)?;
+            let server = Self::create_restricted_pipe(&name, true)?;
             Ok(Self {
                 server,
                 pipe_name: name,
@@ -178,9 +227,15 @@ mod platform {
         /// before completion, `self.server` retains its pending connect state.
         pub async fn accept(&mut self) -> io::Result<IpcStream> {
             self.server.connect().await?;
-            let next = ServerOptions::new()
-                .reject_remote_clients(true)
-                .create(&self.pipe_name)?;
+            let next = match Self::create_restricted_pipe(&self.pipe_name, false) {
+                Ok(n) => n,
+                Err(e) => {
+                    // Disconnect the connected pipe so `self.server` is not left
+                    // in a permanently connected state on the next `accept()`.
+                    let _ = self.server.disconnect();
+                    return Err(e);
+                }
+            };
             let connected = std::mem::replace(&mut self.server, next);
             Ok(IpcStream(WindowsStream::Server(connected)))
         }

@@ -102,6 +102,15 @@ fn main() -> Result<()> {
     // Check for flags
     let args: Vec<String> = std::env::args().collect();
 
+    // Internal flag used by the Windows `deezer://` URI handler to deliver the
+    // OAuth/ARL callback safely without spawning a `.cmd` batch script.
+    if let Some(pos) = args.iter().position(|a| a == "--auth-callback") {
+        if let (Some(auth_file), Some(raw_url)) = (args.get(pos + 1), args.get(pos + 2)) {
+            return web_login::handle_auth_callback(std::path::Path::new(auth_file), raw_url);
+        }
+        return Ok(());
+    }
+
     // Internal flag used on Windows to spawn the detached background daemon.
     if args.iter().any(|a| a == "--daemon") {
         init_logging("deezer-daemon.log");

@@ -1661,7 +1661,8 @@ impl ViewState {
         }
     }
 
-    fn update_from_snapshot(&mut self, snap: DaemonSnapshot) {
+    fn update_from_snapshot(&mut self, mut snap: DaemonSnapshot) {
+        crate::terminal_text::sanitize_snapshot(&mut snap);
         // The first snapshot restores the page the previous window was on.
         // Afterwards the client is authoritative for navigation, or snapshots
         // would race with pushes the daemon has not acknowledged yet.
@@ -3021,7 +3022,13 @@ impl Client {
                     }
                 }
                 KeyCode::Char(c) => {
-                    self.view.login_input.insert(self.view.login_cursor, c);
+                    let byte_idx = self
+                        .view
+                        .login_input
+                        .char_indices()
+                        .nth(self.view.login_cursor)
+                        .map_or(self.view.login_input.len(), |(i, _)| i);
+                    self.view.login_input.insert(byte_idx, c);
                     self.view.login_cursor += 1;
                     KeyAction::Continue
                 }
@@ -3033,7 +3040,14 @@ impl Client {
                 KeyCode::Backspace => {
                     if self.view.login_cursor > 0 {
                         self.view.login_cursor -= 1;
-                        self.view.login_input.remove(self.view.login_cursor);
+                        if let Some((byte_idx, _)) = self
+                            .view
+                            .login_input
+                            .char_indices()
+                            .nth(self.view.login_cursor)
+                        {
+                            self.view.login_input.remove(byte_idx);
+                        }
                     }
                     KeyAction::Continue
                 }
@@ -3042,7 +3056,7 @@ impl Client {
                     KeyAction::Continue
                 }
                 KeyCode::Right => {
-                    if self.view.login_cursor < self.view.login_input.len() {
+                    if self.view.login_cursor < self.view.login_input.chars().count() {
                         self.view.login_cursor += 1;
                     }
                     KeyAction::Continue
