@@ -722,6 +722,16 @@ impl Daemon {
                     self.mpris_refresh().await;
                 }
 
+                // Graceful shutdown on OS Ctrl+C / termination signal so the
+                // tray icon, audio engine, PID file, and IPC socket clean up.
+                _ = tokio::signal::ctrl_c() => {
+                    info!("Received Ctrl+C signal; shutting down daemon");
+                    if let Some(ref mut engine) = self.engine {
+                        engine.stop();
+                    }
+                    break;
+                }
+
                 // Tick: update position, auto-advance, process async results
                 _ = tick => {
                     self.process_async_results();
@@ -4578,11 +4588,29 @@ async fn broadcast_snapshot(
         g.iter().map(|(k, v)| (*k, v.clone())).collect()
     };
 
-    let mut dead = Vec::new();
+    // Write concurrently with a per-client timeout so a stalled/frozen client
+    // can never head-of-line block the daemon or other connected UIs.
+    const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+    let mut handles = Vec::with_capacity(writers.len());
+    let shared_bytes = Arc::new(bytes);
     for (id, w) in writers {
-        use tokio::io::AsyncWriteExt;
-        let mut guard = w.lock().await;
-        if guard.write_all(&bytes).await.is_err() || guard.flush().await.is_err() {
+        let data = Arc::clone(&shared_bytes);
+        handles.push(tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let res = tokio::time::timeout(CLIENT_WRITE_TIMEOUT, async {
+                let mut guard = w.lock().await;
+                guard.write_all(&data).await?;
+                guard.flush().await
+            })
+            .await;
+            let failed = !matches!(res, Ok(Ok(())));
+            (id, failed)
+        }));
+    }
+
+    let mut dead = Vec::new();
+    for h in handles {
+        if let Ok((id, true)) = h.await {
             dead.push(id);
         }
     }

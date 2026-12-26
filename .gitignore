@@ -2,6 +2,15 @@ target
 NOTES.md
 assets/vhs
 .mcp.json
+.env
+.env.*
+*.res
+*.pdb
+*.old
+*.log
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
 installer/*.msi
 installer/*.wixobj
 installer/*.wixpdb

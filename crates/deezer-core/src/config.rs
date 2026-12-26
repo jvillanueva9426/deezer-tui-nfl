@@ -136,7 +136,16 @@ impl Config {
 
     fn load_from(path: &Path) -> Self {
         match fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+            Ok(content) => {
+                let mut cfg: Self = serde_json::from_str(&content).unwrap_or_default();
+                #[cfg(windows)]
+                if let Some(ref raw) = cfg.arl {
+                    if let Some(decrypted) = dpapi::unprotect_arl(raw) {
+                        cfg.arl = Some(decrypted);
+                    }
+                }
+                cfg
+            }
             Err(_) => Self::default(),
         }
     }
@@ -157,10 +166,23 @@ impl Config {
                 .map_err(|e| DeezerError::Api(format!("Failed to create config dir: {e}")))?;
         }
 
-        let content = serde_json::to_string_pretty(self)
+        #[cfg(windows)]
+        let mut to_save = self.clone();
+        #[cfg(windows)]
+        if let Some(ref plain) = to_save.arl {
+            if let Some(protected) = dpapi::protect_arl(plain) {
+                to_save.arl = Some(protected);
+            }
+        }
+        #[cfg(not(windows))]
+        let to_save = self;
+
+        let content = serde_json::to_string_pretty(&to_save)
             .map_err(|e| DeezerError::Api(format!("Failed to serialize config: {e}")))?;
 
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
         let write_private = || -> std::io::Result<()> {
             let mut options = fs::OpenOptions::new();
             options.write(true).create(true).truncate(true);
@@ -171,15 +193,97 @@ impl Config {
                 let mut file = options.open(&tmp)?;
                 file.set_permissions(fs::Permissions::from_mode(0o600))?;
                 file.write_all(content.as_bytes())?;
+                file.sync_all()?;
             }
             #[cfg(not(unix))]
-            options.open(&tmp)?.write_all(content.as_bytes())?;
+            {
+                let mut file = options.open(&tmp)?;
+                file.write_all(content.as_bytes())?;
+                file.sync_all()?;
+            }
             fs::rename(&tmp, path)
         };
         write_private().map_err(|e| {
             let _ = fs::remove_file(&tmp);
             DeezerError::Api(format!("Failed to write config: {e}"))
         })
+    }
+}
+
+/// Windows DPAPI encryption for the stored ARL token (`CurrentUser` scope).
+/// Uses a `dpapi:` prefix + base64 so existing plaintext `config.json` files
+/// remain backwards-compatible and are transparently upgraded on next save.
+#[cfg(windows)]
+mod dpapi {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    const PREFIX: &str = "dpapi:";
+
+    pub fn protect_arl(plain: &str) -> Option<String> {
+        if plain.is_empty() || plain.starts_with(PREFIX) {
+            return None;
+        }
+        let mut input = plain.as_bytes().to_vec();
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(input.len()).ok()?,
+            pbData: input.as_mut_ptr(),
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB::default();
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok.is_err() || out_blob.pbData.is_null() {
+            return None;
+        }
+        let encoded = unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let b64 = BASE64.encode(slice);
+            let _ = LocalFree(HLOCAL(out_blob.pbData.cast()));
+            b64
+        };
+        Some(format!("{PREFIX}{encoded}"))
+    }
+
+    pub fn unprotect_arl(stored: &str) -> Option<String> {
+        let b64 = stored.strip_prefix(PREFIX)?;
+        let mut cipher = BASE64.decode(b64).ok()?;
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(cipher.len()).ok()?,
+            pbData: cipher.as_mut_ptr(),
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB::default();
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok.is_err() || out_blob.pbData.is_null() {
+            return None;
+        }
+        unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let plain = String::from_utf8(slice.to_vec()).ok();
+            let _ = LocalFree(HLOCAL(out_blob.pbData.cast()));
+            plain
+        }
     }
 }
 

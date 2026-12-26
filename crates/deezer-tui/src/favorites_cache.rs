@@ -93,16 +93,36 @@ impl FavoritesCache {
         }
     }
 
-    /// Persist to disk (best-effort; errors are silently ignored).
+    /// Persist to disk atomically (best-effort; caps `playlist_details` to prevent unbounded growth).
     pub fn save(&self) {
+        const MAX_CACHED_PLAYLIST_DETAILS: usize = 50;
         let Some(path) = Self::path() else { return };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let mut to_write = self.clone();
         to_write.version = CACHE_VERSION;
+        if to_write.playlist_details.len() > MAX_CACHED_PLAYLIST_DETAILS {
+            let excess = to_write.playlist_details.len() - MAX_CACHED_PLAYLIST_DETAILS;
+            let drop_keys: Vec<String> = to_write
+                .playlist_details
+                .keys()
+                .take(excess)
+                .cloned()
+                .collect();
+            for k in drop_keys {
+                to_write.playlist_details.remove(&k);
+            }
+        }
         if let Ok(content) = serde_json::to_string(&to_write) {
-            let _ = std::fs::write(path, content);
+            let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, content).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 
