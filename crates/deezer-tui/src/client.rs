@@ -8483,7 +8483,7 @@ mod tests {
             .draw(|frame| ui::draw(frame, &mut client.view))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let is_flake = |s: &str| matches!(s, "·" | "•" | "❄" | "*");
+        let is_flake = |s: &str| matches!(s, "·" | "°" | "✦" | "✧" | "⋆");
         let center_flakes = (0..30_u16)
             .flat_map(|y| (ui::sidebar::SIDEBAR_WIDTH..120).map(move |x| buf[(x, y)].symbol()))
             .filter(|&s| is_flake(s))
