@@ -22,8 +22,8 @@
     <!-- Application icon for shortcuts and Add/Remove Programs -->
     <Icon Id="DeezerTuiIcon.ico" SourceFile="deezer-tui.ico" />
     <Property Id="ARPPRODUCTICON" Value="DeezerTuiIcon.ico" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/Tatayoyoh/deezer-tui" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Tatayoyoh/deezer-tui" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/jvillanueva9426/deezer-tui-nfl" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jvillanueva9426/deezer-tui-nfl" />
 
     <!-- Standard Windows installer wizard allowing custom install directory -->
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
@@ -110,7 +110,10 @@
         <RemoveFolder Id="CleanUpStartMenuFolder"
                       Directory="ApplicationProgramsFolder"
                       On="uninstall" />
-        <RegistryValue Root="HKCU"
+        <RemoveRegistryKey Root="HKLM"
+                           Key="Software\DeezerTUI"
+                           Action="removeOnUninstall" />
+        <RegistryValue Root="HKLM"
                        Key="Software\DeezerTUI"
                        Name="StartMenuInstalled"
                        Type="integer"
@@ -128,7 +131,7 @@
                   Target="[#DeezerTuiExe]"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="DeezerTuiIcon.ico" />
-        <RegistryValue Root="HKCU"
+        <RegistryValue Root="HKLM"
                        Key="Software\DeezerTUI"
                        Name="DesktopInstalled"
                        Type="integer"

@@ -5,26 +5,37 @@
 #>
 param(
     [int]$Opacity = 75,
-    [string]$ExePath = "C:\Program Files\Deezer TUI\deezer-tui.exe",
+    [string]$ExePath = "",
     [string]$IconPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 
+if (-not $ExePath) {
+    $localExe = Join-Path $PSScriptRoot "deezer-tui.exe"
+    if (Test-Path $localExe) {
+        $ExePath = $localExe
+    } else {
+        $ExePath = "deezer-tui.exe"
+    }
+}
+
 if (-not $IconPath) {
+    $localIcon = Join-Path $PSScriptRoot "deezer-tui.ico"
     $installedIcon = "C:\Program Files\Deezer TUI\deezer-tui.ico"
-    $repoIcon = Join-Path $PSScriptRoot "deezer-tui.ico"
-    if (Test-Path $installedIcon) {
+    if (Test-Path $localIcon) {
+        $IconPath = $localIcon
+    } elseif (Test-Path $installedIcon) {
         $IconPath = $installedIcon
-    } elseif (Test-Path $repoIcon) {
-        $IconPath = $repoIcon
     }
 }
 
 # 1. Update Windows Terminal settings.json (adds Dark Glass scheme + Deezer TUI profile only)
 $wtSettings = Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminal*\LocalState\settings.json" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($wtSettings) {
-    $json = Get-Content $wtSettings.FullName -Raw | ConvertFrom-Json
+    # Strip single-line JSONC comments (`// ...`) safely for Windows PowerShell 5.1
+    $rawJson = (Get-Content $wtSettings.FullName) -notmatch '^\s*//' -join "`n"
+    $json = $rawJson | ConvertFrom-Json
 
     $scheme = [PSCustomObject][ordered]@{
         name                = "Dark Glass"
@@ -98,8 +109,9 @@ if ($wtExe) {
     $wsh = New-Object -ComObject WScript.Shell
     $shortcutPaths = @(
         (Join-Path $env:PUBLIC "Desktop\Deezer TUI.lnk"),
-        (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Deezer TUI.lnk")
+        (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Deezer TUI\Deezer TUI.lnk")
     )
+    $startUpdated = $false
     foreach ($lnk in $shortcutPaths) {
         try {
             $sc = $wsh.CreateShortcut($lnk)
@@ -109,9 +121,19 @@ if ($wtExe) {
                 $sc.IconLocation = "$IconPath,0"
             }
             $sc.Save()
+            if ($lnk -like "*Start Menu*") { $startUpdated = $true }
             Write-Host "Updated shortcut: $lnk"
         } catch {
             Write-Warning "Could not update shortcut ${lnk}: $($_.Exception.Message)"
         }
+    }
+    if (-not $startUpdated) {
+        $userLnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Deezer TUI.lnk"
+        $sc = $wsh.CreateShortcut($userLnk)
+        $sc.TargetPath = $wtExe
+        $sc.Arguments = '-p "Deezer TUI"'
+        if ($IconPath) { $sc.IconLocation = "$IconPath,0" }
+        $sc.Save()
+        Write-Host "Created user Start Menu shortcut: $userLnk"
     }
 }

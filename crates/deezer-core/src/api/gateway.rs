@@ -844,12 +844,19 @@ impl DeezerClient {
 
         // The embedded "tracks" list is capped at 25 with no "next" link, so
         // fetch the dedicated tracks endpoint and follow its pagination.
+        const MAX_ALBUM_TRACK_PAGES: usize = 50;
         let mut track_ids: Vec<String> = Vec::new();
         let mut next_url = Some(format!(
             "https://api.deezer.com/album/{}/tracks?limit=1000",
             album_id
         ));
+        let mut pages_fetched = 0usize;
         while let Some(url) = next_url.take() {
+            if pages_fetched >= MAX_ALBUM_TRACK_PAGES || !url.starts_with("https://api.deezer.com/")
+            {
+                break;
+            }
+            pages_fetched += 1;
             let page: serde_json::Value = self
                 .http
                 .get(&url)
@@ -869,6 +876,7 @@ impl DeezerClient {
             next_url = page
                 .get("next")
                 .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("https://api.deezer.com/"))
                 .map(str::to_string);
         }
 
@@ -1539,10 +1547,12 @@ impl DeezerClient {
             return Err(DeezerError::Api("Mood has no id".into()));
         }
 
-        // Escape the ID for embedding in the GraphQL query string.
-        let escaped_id = mood.id.replace('\\', "\\\\").replace('"', "\\\"");
+        // Safely serialize the ID as a JSON string literal (escapes quotes,
+        // backslashes, newlines, and control characters) for GraphQL.
+        let escaped_id = serde_json::to_string(&mood.id)
+            .map_err(|e| DeezerError::Api(format!("Invalid mood ID: {e}")))?;
         let query = format!(
-            r#"{{ flowConfig(flowConfigId: "{escaped_id}") {{ tracks {{ track {{ id }} }} }} }}"#
+            r#"{{ flowConfig(flowConfigId: {escaped_id}) {{ tracks {{ track {{ id }} }} }} }}"#
         );
 
         let data = self.graphql_call(&query).await?;

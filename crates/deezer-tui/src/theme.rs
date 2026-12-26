@@ -270,9 +270,21 @@ impl Theme {
         Style::default().fg(Self::text_dim_color())
     }
 
+    /// High-contrast foreground color for text rendered on top of `Self::primary()`.
+    pub fn on_primary() -> Color {
+        match Self::current() {
+            ThemeId::DarkYellow
+            | ThemeId::Amber
+            | ThemeId::Emerald
+            | ThemeId::Halloween
+            | ThemeId::DarkOrange => Color::Rgb(20, 20, 20),
+            _ => Color::White,
+        }
+    }
+
     pub fn highlight() -> Style {
         Style::default()
-            .fg(Self::text_color())
+            .fg(Self::on_primary())
             .bg(Self::primary())
             .add_modifier(Modifier::BOLD)
     }
@@ -303,11 +315,11 @@ impl Theme {
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
-    /// Transient status notification: white text on the theme's primary color,
+    /// Transient status notification: high-contrast text on the theme's primary color,
     /// rendered on the last row of the content area, above the player bar.
     pub fn notification() -> Style {
         Style::default()
-            .fg(Color::White)
+            .fg(Self::on_primary())
             .bg(Self::primary())
             .add_modifier(Modifier::BOLD)
     }

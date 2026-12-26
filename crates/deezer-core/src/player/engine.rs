@@ -149,7 +149,11 @@ impl Iterator for SwitchableSource {
         if !self.active.load(Ordering::Acquire) {
             return None;
         }
-        self.queue.lock().unwrap().next()
+        match self.queue.try_lock() {
+            Ok(mut guard) => guard.next(),
+            Err(std::sync::TryLockError::WouldBlock) => Some(0.0),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().next(),
+        }
     }
 }
 
@@ -159,27 +163,42 @@ impl Source for SwitchableSource {
         if !self.active.load(Ordering::Acquire) {
             return Some(0);
         }
-        self.queue.lock().unwrap().current_frame_len()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current_frame_len()
     }
 
     #[inline]
     fn channels(&self) -> u16 {
-        self.queue.lock().unwrap().channels()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .channels()
     }
 
     #[inline]
     fn sample_rate(&self) -> u32 {
-        self.queue.lock().unwrap().sample_rate()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sample_rate()
     }
 
     #[inline]
     fn total_duration(&self) -> Option<Duration> {
-        self.queue.lock().unwrap().total_duration()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_duration()
     }
 
     #[inline]
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
-        self.queue.lock().unwrap().try_seek(pos)
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_seek(pos)
     }
 }
 
@@ -497,18 +516,19 @@ impl PlayerEngine {
                     // samples immediately.
                     self.source_active.store(false, Ordering::Release);
                     let old_stream = std::mem::replace(&mut self._stream, new_stream);
+                    self.stream_handle = new_handle;
                     drop(old_stream);
 
                     let new_active = Arc::new(AtomicBool::new(true));
-                    if let Err(e) = new_handle.play_raw(SwitchableSource::new(
+                    if let Err(e) = self.stream_handle.play_raw(SwitchableSource::new(
                         Arc::clone(&self.sink_output),
                         Arc::clone(&new_active),
                     )) {
                         warn!(err = %e, "Failed to attach playback queue to new audio device");
+                        self.active_device_id = None;
                         return;
                     }
 
-                    self.stream_handle = new_handle;
                     self.source_active = new_active;
                     self.active_device_id = endpoint.map(|ep| ep.id);
                     info!(device = %current.name, "Audio output switched successfully");
@@ -539,18 +559,17 @@ impl PlayerEngine {
             Arc::clone(&sink_output),
             Arc::clone(&source_active),
         )) {
-            // Stream handle died (e.g. audio device unplugged): reopen and retry once.
+            // Stream handle died (e.g. audio device unplugged): install the new
+            // sink first so `sync_output_device_now` attaches it directly without
+            // spawning a zombie consumer for the previous sink.
             #[cfg(windows)]
             {
                 warn!(err = %first_err, "Audio output stream handle lost; reopening default device");
+                self.sink = sink;
+                self.sink_output = sink_output;
                 self.active_device_id = None;
                 self.sync_output_device_now();
-                self.stream_handle
-                    .play_raw(SwitchableSource::new(
-                        Arc::clone(&sink_output),
-                        Arc::clone(&source_active),
-                    ))
-                    .map_err(|e| DeezerError::Playback(e.to_string()))?;
+                return Ok(());
             }
             #[cfg(not(windows))]
             {

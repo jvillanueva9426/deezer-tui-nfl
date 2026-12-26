@@ -122,6 +122,14 @@ impl Default for EqSettings {
     }
 }
 
+fn sanitize_gain(gain_db: f32) -> f32 {
+    if gain_db.is_finite() {
+        gain_db.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB)
+    } else {
+        0.0
+    }
+}
+
 impl EqSettings {
     /// Switch to a preset (no-op gains for `Custom`).
     pub fn apply_preset(&mut self, preset: EqPreset) {
@@ -134,14 +142,14 @@ impl EqSettings {
     /// Change one band's gain (clamped); the preset becomes `Custom`.
     pub fn set_gain(&mut self, band: usize, gain_db: f32) {
         if let Some(g) = self.gains.get_mut(band) {
-            *g = gain_db.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB);
+            *g = sanitize_gain(gain_db);
             self.preset = EqPreset::Custom;
         }
     }
 
     /// Change the global gain (clamped). Presets are left untouched.
     pub fn set_preamp(&mut self, gain_db: f32) {
-        self.preamp = gain_db.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB);
+        self.preamp = sanitize_gain(gain_db);
     }
 }
 
@@ -184,10 +192,10 @@ impl EqHandle {
         let s = &self.0;
         s.enabled.store(settings.enabled, Ordering::Relaxed);
         for (slot, gain) in s.gains.iter().zip(settings.gains) {
-            let gain = gain.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB);
+            let gain = sanitize_gain(gain);
             slot.store(gain.to_bits(), Ordering::Relaxed);
         }
-        let preamp = settings.preamp.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB);
+        let preamp = sanitize_gain(settings.preamp);
         s.preamp.store(preamp.to_bits(), Ordering::Relaxed);
         s.version.fetch_add(1, Ordering::Release);
     }

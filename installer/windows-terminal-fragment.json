@@ -28,8 +28,7 @@
     {
       "guid": "{d3e2e700-7010-4b88-9f1a-000000000001}",
       "name": "Deezer TUI",
-      "commandline": "\"C:\\Program Files\\Deezer TUI\\deezer-tui.exe\"",
-      "icon": "C:\\Program Files\\Deezer TUI\\deezer-tui.ico",
+      "commandline": "deezer-tui.exe",
       "colorScheme": "Dark Glass",
       "opacity": 75,
       "useAcrylic": true,

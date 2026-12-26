@@ -2386,15 +2386,46 @@ impl Client {
     }
 
     fn spawn_image_fetch(&self, url: String) {
+        static IMAGE_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
+
+        let client = IMAGE_HTTP
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .user_agent("deezer-tui")
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new())
+            })
+            .clone();
+
         let tx = self.image_tx.clone();
         tokio::spawn(async move {
-            match reqwest::get(&url).await {
-                Ok(resp) => {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if let Ok(img) = image::load_from_memory(&bytes) {
-                            let _ = tx.send((url, img));
-                        }
+            match client.get(&url).send().await {
+                Ok(mut resp) if resp.status().is_success() => {
+                    if resp
+                        .content_length()
+                        .is_some_and(|n| n as usize > MAX_IMAGE_BYTES)
+                    {
+                        debug!("Skipping oversized cover image");
+                        return;
                     }
+                    let mut bytes = Vec::new();
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        if bytes.len() + chunk.len() > MAX_IMAGE_BYTES {
+                            debug!("Aborting oversized cover image download");
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    if let Ok(Ok(img)) =
+                        tokio::task::spawn_blocking(move || image::load_from_memory(&bytes)).await
+                    {
+                        let _ = tx.send((url, img));
+                    }
+                }
+                Ok(resp) => {
+                    debug!(status = %resp.status(), "Failed to fetch cover image");
                 }
                 Err(e) => {
                     debug!("Failed to fetch cover image: {e}");
@@ -2760,6 +2791,12 @@ impl Client {
 
             // Check for completed image fetches
             while let Ok((url, img)) = self.image_rx.try_recv() {
+                if self.image_cache.len() >= 32 {
+                    let keep_cover = self.view.cover_image_url.clone();
+                    let keep_np = self.view.now_playing_cover_url.clone();
+                    self.image_cache
+                        .retain(|k, _| k == &keep_cover || k == &keep_np);
+                }
                 self.image_cache.insert(url.clone(), img.clone());
                 if url == self.view.cover_image_url {
                     let proto = self.picker.new_resize_protocol(img.clone());
@@ -2809,8 +2846,10 @@ impl Client {
     fn handle_key(&mut self, key: KeyEvent) -> KeyAction {
         debug!(?key, "client key event");
 
-        // Ctrl+C always detaches (daemon keeps playing)
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Ctrl+C always detaches (daemon keeps playing), resilient to Caps Lock
+        if matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
             return KeyAction::Detach;
         }
 
@@ -3067,8 +3106,10 @@ impl Client {
     }
 
     fn handle_main_key(&mut self, key: KeyEvent) -> KeyAction {
-        // Ctrl+Q: quit from anywhere (send Shutdown to daemon)
-        if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Ctrl+Q: quit from anywhere (send Shutdown to daemon), resilient to Caps Lock
+        if matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
             return KeyAction::Quit;
         }
 
@@ -3757,21 +3798,23 @@ impl Client {
             }
 
             // Deezer Flow
-            KeyCode::Char('f') => KeyAction::SendCommand(Command::StartFlow),
+            KeyCode::Char('f') | KeyCode::Char('F') => KeyAction::SendCommand(Command::StartFlow),
 
             // Mix inspired by the playing track
-            KeyCode::Char('m') => self.start_mix_focused_or_playing(),
+            KeyCode::Char('m') | KeyCode::Char('M') => self.start_mix_focused_or_playing(),
 
             // Like: l the focused track, L the playing one
             KeyCode::Char('l') => self.toggle_like_focused(),
             KeyCode::Char('L') => self.toggle_like_playing(),
 
-            // Player controls
+            // Player controls (resilient to Caps Lock)
             KeyCode::Char(' ') => KeyAction::SendCommand(Command::TogglePause),
-            KeyCode::Char('n') => KeyAction::SendCommand(Command::NextTrack),
-            KeyCode::Char('b') => KeyAction::SendCommand(Command::PrevTrack),
-            KeyCode::Char('s') => KeyAction::SendCommand(Command::ToggleShuffle),
-            KeyCode::Char('r') => KeyAction::SendCommand(Command::CycleRepeat),
+            KeyCode::Char('n') | KeyCode::Char('N') => KeyAction::SendCommand(Command::NextTrack),
+            KeyCode::Char('b') | KeyCode::Char('B') => KeyAction::SendCommand(Command::PrevTrack),
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                KeyAction::SendCommand(Command::ToggleShuffle)
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') => KeyAction::SendCommand(Command::CycleRepeat),
 
             // Volume
             KeyCode::Char('+') | KeyCode::Char('=') => {
@@ -4546,12 +4589,14 @@ impl Client {
     fn player_control_action(&self, key: KeyCode) -> Option<KeyAction> {
         let cmd = match key {
             KeyCode::Char(' ') => Command::TogglePause,
-            KeyCode::Char('n') => Command::NextTrack,
-            KeyCode::Char('b') => Command::PrevTrack,
-            KeyCode::Char('s') => Command::ToggleShuffle,
-            KeyCode::Char('r') => Command::CycleRepeat,
-            KeyCode::Char('f') => Command::StartFlow,
-            KeyCode::Char('m') => return Some(self.start_mix_focused_or_playing()),
+            KeyCode::Char('n') | KeyCode::Char('N') => Command::NextTrack,
+            KeyCode::Char('b') | KeyCode::Char('B') => Command::PrevTrack,
+            KeyCode::Char('s') | KeyCode::Char('S') => Command::ToggleShuffle,
+            KeyCode::Char('r') | KeyCode::Char('R') => Command::CycleRepeat,
+            KeyCode::Char('f') | KeyCode::Char('F') => Command::StartFlow,
+            KeyCode::Char('m') | KeyCode::Char('M') => {
+                return Some(self.start_mix_focused_or_playing())
+            }
             KeyCode::Char('L') => {
                 if let Some(ref track) = self.view.current_track {
                     let is_fav = self.view.is_track_favorite(&track.track_id);
