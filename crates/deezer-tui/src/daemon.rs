@@ -4131,22 +4131,10 @@ impl Daemon {
         let quality = self.config.quality;
 
         self.spawn_offline_task(async move {
-            // Ensure we have a track token
-            let track = {
+            // Resolve stream URL (refreshes expired TRACK_TOKEN and tries FALLBACK)
+            let (track, url, actual_quality, decrypt_id) = {
                 let client = client.lock().await;
-                match client.ensure_track_token(&track).await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        let _ = tx.send(AsyncResult::OfflineTrackSaveError(e.to_string()));
-                        return;
-                    }
-                }
-            };
-
-            // Get stream URL
-            let (url, actual_quality) = {
-                let client = client.lock().await;
-                match client.get_stream_url(&track, quality).await {
+                match resolve_offline_stream(&client, &track, quality).await {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = tx.send(AsyncResult::OfflineTrackSaveError(e.to_string()));
@@ -4158,7 +4146,7 @@ impl Daemon {
             // Download and decrypt
             match deezer_core::player::stream::download_and_decrypt(
                 &url,
-                &track.track_id,
+                &decrypt_id,
                 &master_key,
                 &cdn_http,
             )
@@ -4221,17 +4209,9 @@ impl Daemon {
             // Download each track, noting which ones were saved.
             let mut saved = HashSet::new();
             for track in &detail.tracks {
-                let track = {
+                let (track, url, _actual_quality, decrypt_id) = {
                     let client = client.lock().await;
-                    match client.ensure_track_token(track).await {
-                        Ok(t) => t,
-                        Err(_) => continue,
-                    }
-                };
-
-                let (url, _actual_quality) = {
-                    let client = client.lock().await;
-                    match client.get_stream_url(&track, quality).await {
+                    match resolve_offline_stream(&client, track, quality).await {
                         Ok(r) => r,
                         Err(_) => continue,
                     }
@@ -4239,7 +4219,7 @@ impl Daemon {
 
                 match deezer_core::player::stream::download_and_decrypt(
                     &url,
-                    &track.track_id,
+                    &decrypt_id,
                     &master_key,
                     &cdn_http,
                 )
@@ -4299,17 +4279,9 @@ impl Daemon {
             let mut saved = HashSet::new();
             for (i, track) in detail.tracks.iter().enumerate() {
                 'track: {
-                    let track = {
+                    let (track, url, _actual_quality, decrypt_id) = {
                         let client = client.lock().await;
-                        match client.ensure_track_token(track).await {
-                            Ok(t) => t,
-                            Err(_) => break 'track,
-                        }
-                    };
-
-                    let (url, _actual_quality) = {
-                        let client = client.lock().await;
-                        match client.get_stream_url(&track, quality).await {
+                        match resolve_offline_stream(&client, track, quality).await {
                             Ok(r) => r,
                             Err(_) => break 'track,
                         }
@@ -4317,7 +4289,7 @@ impl Daemon {
 
                     if let Ok(audio_data) = deezer_core::player::stream::download_and_decrypt(
                         &url,
-                        &track.track_id,
+                        &decrypt_id,
                         &master_key,
                         &cdn_http,
                     )
@@ -4552,6 +4524,38 @@ impl Daemon {
                 debug!(track_id = %track_id, "log.listen sent");
             }
         });
+    }
+}
+
+/// Resolve a stream URL for offline downloading: ensures a track token,
+/// refreshes an expired `TRACK_TOKEN` via `get_track`, and falls back to
+/// Deezer's `FALLBACK` track if the primary track ID is unavailable.
+/// Returns `(saved_track, stream_url, actual_quality, decrypt_track_id)`.
+async fn resolve_offline_stream(
+    client: &DeezerClient,
+    track: &TrackData,
+    quality: AudioQuality,
+) -> Result<(TrackData, String, AudioQuality, String), deezer_core::api::models::DeezerError> {
+    let track = client.ensure_track_token(track).await?;
+    match client.get_stream_url(&track, quality).await {
+        Ok((url, actual_quality)) => {
+            let decrypt_id = track.track_id.clone();
+            Ok((track, url, actual_quality, decrypt_id))
+        }
+        Err(first_err) => {
+            let refreshed = client.get_track(&track.track_id).await?;
+            if let Ok((url, actual_quality)) = client.get_stream_url(&refreshed, quality).await {
+                let decrypt_id = refreshed.track_id.clone();
+                return Ok((refreshed, url, actual_quality, decrypt_id));
+            }
+            if let Some(ref fb) = refreshed.fallback {
+                let fb_track = client.get_track(&fb.track_id).await?;
+                let (url, actual_quality) = client.get_stream_url(&fb_track, quality).await?;
+                let decrypt_id = fb_track.track_id.clone();
+                return Ok((refreshed, url, actual_quality, decrypt_id));
+            }
+            Err(first_err)
+        }
     }
 }
 
