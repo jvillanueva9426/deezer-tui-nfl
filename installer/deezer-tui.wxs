@@ -46,15 +46,32 @@
 
       <!-- Desktop -->
       <Directory Id="DesktopFolder" Name="Desktop" />
+
+      <!-- Windows Terminal machine-wide JSON fragment -->
+      <Directory Id="CommonAppDataFolder">
+        <Directory Id="WtMicrosoftDir" Name="Microsoft">
+          <Directory Id="WtTerminalDir" Name="Windows Terminal">
+            <Directory Id="WtFragmentsDir" Name="Fragments">
+              <Directory Id="WtDeezerFragmentDir" Name="DeezerTUI" />
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
     </Directory>
 
-    <!-- Main binary + system PATH registration -->
+    <!-- Main binary + icon + helper script + system PATH registration -->
     <DirectoryRef Id="INSTALLFOLDER">
       <Component Id="MainExecutable" Guid="D1A9F243-5C84-49E0-B7B2-4F62C38E9A11" Win64="yes">
         <File Id="DeezerTuiExe"
               Name="deezer-tui.exe"
               Source="$(var.ExePath)"
               KeyPath="yes" />
+        <File Id="DeezerTuiIcoFile"
+              Name="deezer-tui.ico"
+              Source="deezer-tui.ico" />
+        <File Id="SetupWindowsTerminalPs1"
+              Name="setup-windows-terminal.ps1"
+              Source="setup-windows-terminal.ps1" />
         <Environment Id="AddToSystemPath"
                      Name="PATH"
                      Value="[INSTALLFOLDER]"
@@ -62,6 +79,16 @@
                      Part="last"
                      Action="set"
                      System="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Windows Terminal fragment: registers Dark Glass scheme + transparent Deezer TUI profile -->
+    <DirectoryRef Id="WtDeezerFragmentDir">
+      <Component Id="WindowsTerminalFragment" Guid="A93C4D12-8B1E-4F22-9E41-5C6D7E8F9012" Win64="yes">
+        <File Id="DeezerWtFragmentJson"
+              Name="deezer-tui.json"
+              Source="windows-terminal-fragment.json"
+              KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
@@ -112,6 +139,7 @@
 
     <Feature Id="ProductFeature" Title="Deezer TUI" Level="1">
       <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="WindowsTerminalFragment" />
       <ComponentRef Id="StartMenuShortcuts" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>

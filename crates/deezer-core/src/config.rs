@@ -30,7 +30,7 @@ pub struct Config {
     #[serde(default)]
     pub skip_update_check: bool,
     /// Background transparency in percent (0–100, steps of 10). 0 = opaque, 100 = fully transparent.
-    #[serde(default)]
+    #[serde(default = "default_bg_transparency")]
     pub bg_transparency: u8,
     /// Enable vim-style navigation keys (h, j, k, l). Disabled by default.
     #[serde(default)]
@@ -58,6 +58,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_bg_transparency() -> u8 {
+    if cfg!(windows) { 100 } else { 0 }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -68,7 +72,7 @@ impl Default for Config {
             theme: None,
             language: None,
             skip_update_check: false,
-            bg_transparency: 0,
+            bg_transparency: default_bg_transparency(),
             vim_keys: false,
             layout: None,
             christmas_snow: true,

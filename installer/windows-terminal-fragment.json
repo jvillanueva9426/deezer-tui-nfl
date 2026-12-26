@@ -1,0 +1,39 @@
+{
+  "schemes": [
+    {
+      "name": "Dark Glass",
+      "background": "#0A0A0F",
+      "foreground": "#FFFFFF",
+      "cursorColor": "#FFFFFF",
+      "selectionBackground": "#3A3F58",
+      "black": "#1A1B26",
+      "red": "#FF5C70",
+      "green": "#50FA7B",
+      "yellow": "#FFE066",
+      "blue": "#66B2FF",
+      "purple": "#D580FF",
+      "cyan": "#5CE1E6",
+      "white": "#F0F0F5",
+      "brightBlack": "#9AA5CE",
+      "brightRed": "#FF7A8A",
+      "brightGreen": "#7CFF9B",
+      "brightYellow": "#FFF08A",
+      "brightBlue": "#8AC6FF",
+      "brightPurple": "#E4A8FF",
+      "brightCyan": "#8AEFF5",
+      "brightWhite": "#FFFFFF"
+    }
+  ],
+  "profiles": [
+    {
+      "guid": "{d3e2e700-7010-4b88-9f1a-000000000001}",
+      "name": "Deezer TUI",
+      "commandline": "\"C:\\Program Files\\Deezer TUI\\deezer-tui.exe\"",
+      "icon": "C:\\Program Files\\Deezer TUI\\deezer-tui.ico",
+      "colorScheme": "Dark Glass",
+      "opacity": 75,
+      "useAcrylic": true,
+      "hidden": false
+    }
+  ]
+}

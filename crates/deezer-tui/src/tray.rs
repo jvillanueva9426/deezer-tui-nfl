@@ -420,7 +420,8 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &mut WindowCtx) {
 }
 
 /// Launch a fresh interactive terminal running `deezer-tui.exe` so the user
-/// returns to their live player session.
+/// returns to their live player session. Prefers the dedicated transparent
+/// Windows Terminal profile ("Deezer TUI") when `wt.exe` is installed.
 fn reopen_tui_window(ctx: &mut WindowCtx) {
     if ctx
         .last_reopen
@@ -429,6 +430,37 @@ fn reopen_tui_window(ctx: &mut WindowCtx) {
         return;
     }
     ctx.last_reopen = Some(Instant::now());
+
+    // Prefer launching through Windows Terminal's dedicated transparent profile
+    // so reopening from the system tray keeps the Dark Glass / acrylic look.
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let wt_exe = std::path::PathBuf::from(local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if wt_exe.exists() {
+            let wt_wide = encode_os_wide_null(wt_exe.as_os_str());
+            let args_wide = encode_wide_null(r#"-p "Deezer TUI""#);
+            let result = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    PCWSTR(wt_wide.as_ptr()),
+                    PCWSTR(args_wide.as_ptr()),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (result.0 as isize) > 32 {
+                info!("Reopened Deezer TUI in Windows Terminal profile from system tray");
+                return;
+            }
+            warn!(
+                code = result.0 as isize,
+                "ShellExecuteW failed to launch wt.exe; falling back to direct executable"
+            );
+        }
+    }
 
     let Ok(exe) = std::env::current_exe() else {
         warn!("Cannot determine current_exe to reopen Deezer TUI");
