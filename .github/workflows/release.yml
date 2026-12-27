@@ -36,22 +36,33 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\deezer-tui.exe dist\deezer-tui-windows-x86_64.exe
 
-      - name: Build WiX MSI installer (if WiX v3 is available)
+      - name: Build WiX MSI installer
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $ver = "${{ github.ref_name }}".TrimStart("v")
           $wixBin = $env:WIX
           if ($wixBin) { $wixBin = Join-Path $wixBin "bin" }
           if (-not $wixBin -or -not (Test-Path (Join-Path $wixBin "candle.exe"))) {
-            $wixBin = (Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            $found = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $wixBin = $found.FullName }
           }
-          if ($wixBin -and (Test-Path (Join-Path $wixBin "candle.exe"))) {
-            & (Join-Path $wixBin "candle.exe") -nologo -arch x64 "-dExePath=..\target\release\deezer-tui.exe" -out installer\deezer-tui.wixobj installer\deezer-tui.wxs
-            if ($LASTEXITCODE -eq 0) {
-              & (Join-Path $wixBin "light.exe") -nologo -ext WixUIExtension -cultures:es-es -b installer -out "dist\deezer-tui-$ver-x64.msi" installer\deezer-tui.wixobj
-            }
-          } else {
-            Write-Warning "WiX Toolset v3 not found on runner; skipping MSI build."
+          if (-not $wixBin -or -not (Test-Path (Join-Path $wixBin "candle.exe"))) {
+            Write-Host "Downloading WiX Toolset v3.14.1 binaries..."
+            $wixZip = Join-Path $env:RUNNER_TEMP "wix314-binaries.zip"
+            $wixBin = Join-Path $env:RUNNER_TEMP "wix314"
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $wixZip
+            Expand-Archive -Path $wixZip -DestinationPath $wixBin -Force
+          }
+
+          & (Join-Path $wixBin "candle.exe") -nologo -arch x64 "-dExePath=..\target\release\deezer-tui.exe" -out installer\deezer-tui.wixobj installer\deezer-tui.wxs
+          if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
+
+          & (Join-Path $wixBin "light.exe") -nologo -sval -ext WixUIExtension -cultures:es-es -b installer -out "dist\deezer-tui-$ver-x64.msi" installer\deezer-tui.wixobj
+          if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
+
+          if (-not (Test-Path "dist\deezer-tui-$ver-x64.msi")) {
+            throw "MSI output was not created"
           }
 
       - name: Generate SHA256SUMS
