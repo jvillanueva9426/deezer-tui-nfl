@@ -12,7 +12,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-windows:
+  build-windows-x64:
     name: Build Windows x64 (.exe + .msi)
     runs-on: windows-latest
     steps:
@@ -27,16 +27,16 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
-      - name: Build release binary
+      - name: Build release binary (x64)
         run: cargo build --release -p deezer-tui
 
-      - name: Prepare Windows binary artifact
+      - name: Prepare Windows x64 binary artifact
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\deezer-tui.exe dist\deezer-tui-windows-x86_64.exe
 
-      - name: Build WiX MSI installer
+      - name: Build WiX MSI installer (x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -62,13 +62,83 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
 
           if (-not (Test-Path "dist\deezer-tui-$ver-x64.msi")) {
-            throw "MSI output was not created"
+            throw "x64 MSI output was not created"
           }
+
+      - name: Upload x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*
+
+  build-windows-arm64:
+    name: Build Windows ARM64 (.exe + .msi)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests on Windows ARM64
+        run: cargo test --workspace
+
+      - name: Build release binary (ARM64)
+        run: cargo build --release -p deezer-tui
+
+      - name: Prepare Windows ARM64 binary artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\deezer-tui.exe dist\deezer-tui-windows-aarch64.exe
+
+      - name: Install WiX Toolset v5 and build ARM64 MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix build -arch arm64 `
+            -ext WixToolset.UI.wixext `
+            -culture es-es `
+            -b installer `
+            -d "ProductVersion=$ver" `
+            -d "ExePath=target\release\deezer-tui.exe" `
+            -o "dist\deezer-tui-$ver-arm64.msi" `
+            installer\deezer-tui-arm64.wxs
+          if ($LASTEXITCODE -ne 0) { throw "wix build arm64 failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "dist\deezer-tui-$ver-arm64.msi")) {
+            throw "ARM64 MSI output was not created"
+          }
+
+      - name: Upload ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows-x64, build-windows-arm64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Generate SHA256SUMS
         shell: pwsh
         run: |
-          Get-ChildItem dist\* | ForEach-Object {
+          Get-ChildItem dist\* | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
           } | Set-Content -Encoding utf8 dist\SHA256SUMS.txt
@@ -100,6 +170,8 @@ jobs:
           $notes.Add("### Descargas / Downloads")
           $notes.Add("- **Windows x64 (Instalador MSI):** ``deezer-tui-$ver-x64.msi``")
           $notes.Add("- **Windows x64 (Binario portable):** ``deezer-tui-windows-x86_64.exe``")
+          $notes.Add("- **Windows ARM64 (Instalador MSI):** ``deezer-tui-$ver-arm64.msi``")
+          $notes.Add("- **Windows ARM64 (Binario portable):** ``deezer-tui-windows-aarch64.exe``")
           $notes.Add("- **Checksums SHA-256:** ``SHA256SUMS.txt``")
           Set-Content -Path release_notes.md -Value $notes -Encoding utf8
 

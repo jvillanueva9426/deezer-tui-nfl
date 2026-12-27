@@ -1,0 +1,137 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Deezer TUI (ARM64)"
+           Language="3082"
+           Version="$(var.ProductVersion)"
+           Manufacturer="Tatayoyoh"
+           UpgradeCode="B7E4C9A1-6F32-4D88-9C51-8A2E4D1F7B30"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="Deezer TUI - Reproductor de música Deezer para terminal (Windows ARM64)"
+                        Comments="Instalador nativo de Deezer TUI para Windows ARM64" />
+
+    <MajorUpgrade DowngradeErrorMessage="Ya hay instalada una versión más reciente de [ProductName]." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Application icon for shortcuts and Add/Remove Programs -->
+    <Icon Id="DeezerTuiIcon.ico" SourceFile="deezer-tui.ico" />
+    <Property Id="ARPPRODUCTICON" Value="DeezerTuiIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/jvillanueva9426/deezer-tui-nfl" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jvillanueva9426/deezer-tui-nfl" />
+
+    <!-- Standard Windows installer wizard allowing custom install directory -->
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Deezer TUI" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Deezer TUI" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="WtMicrosoftDir" Name="Microsoft">
+        <Directory Id="WtTerminalDir" Name="Windows Terminal">
+          <Directory Id="WtFragmentsDir" Name="Fragments">
+            <Directory Id="WtDeezerFragmentDir" Name="DeezerTUI" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Main ARM64 binary + icon + helper script + system PATH registration -->
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="D1A9F243-5C84-49E0-B7B2-4F62C38E9A12">
+        <File Id="DeezerTuiExe"
+              Name="deezer-tui.exe"
+              Source="$(var.ExePath)"
+              KeyPath="yes" />
+        <File Id="DeezerTuiIcoFile"
+              Name="deezer-tui.ico"
+              Source="deezer-tui.ico" />
+        <File Id="SetupWindowsTerminalPs1"
+              Name="setup-windows-terminal.ps1"
+              Source="setup-windows-terminal.ps1" />
+        <Environment Id="AddToSystemPath"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Windows Terminal fragment: registers Dark Glass scheme + transparent Deezer TUI profile -->
+    <Component Id="WindowsTerminalFragment"
+               Directory="WtDeezerFragmentDir"
+               Guid="A93C4D12-8B1E-4F22-9E41-5C6D7E8F9013">
+      <File Id="DeezerWtFragmentJson"
+            Name="deezer-tui.json"
+            Source="windows-terminal-fragment.json"
+            KeyPath="yes" />
+    </Component>
+
+    <!-- Start Menu shortcuts (Launch + Uninstall) -->
+    <Component Id="StartMenuShortcuts"
+               Directory="ApplicationProgramsFolder"
+               Guid="E4B82A71-3F90-4C65-8D1E-7A9C3B5E2F45">
+      <Shortcut Id="ApplicationStartMenuShortcut"
+                Name="Deezer TUI"
+                Description="Reproductor ligero de Deezer en terminal"
+                Target="[#DeezerTuiExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="DeezerTuiIcon.ico" />
+      <Shortcut Id="UninstallProductShortcut"
+                Name="Desinstalar Deezer TUI"
+                Description="Desinstala Deezer TUI del equipo"
+                Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]"
+                Icon="DeezerTuiIcon.ico" />
+      <RemoveFolder Id="CleanUpStartMenuFolder"
+                    Directory="ApplicationProgramsFolder"
+                    On="uninstall" />
+      <RemoveRegistryKey Root="HKLM"
+                         Key="Software\DeezerTUI"
+                         Action="removeOnUninstall" />
+      <RegistryValue Root="HKLM"
+                     Key="Software\DeezerTUI"
+                     Name="StartMenuInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <!-- Desktop shortcut -->
+    <Component Id="DesktopShortcut"
+               Directory="DesktopFolder"
+               Guid="F8C71E59-2B4A-4D73-A906-1C8D4E6F3A23">
+      <Shortcut Id="ApplicationDesktopShortcut"
+                Name="Deezer TUI"
+                Description="Reproductor ligero de Deezer en terminal"
+                Target="[#DeezerTuiExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="DeezerTuiIcon.ico" />
+      <RegistryValue Root="HKLM"
+                     Key="Software\DeezerTUI"
+                     Name="DesktopInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Feature Id="ProductFeature" Title="Deezer TUI (ARM64)" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentRef Id="WindowsTerminalFragment" />
+      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Package>
+</Wix>

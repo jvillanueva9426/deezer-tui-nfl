@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [2.1.0] - 2026-12-27
 
 ### Added
+- Native **Windows ARM64** (`aarch64-pc-windows-msvc`) port with portable executable (`deezer-tui-windows-aarch64.exe`) and native WiX v5 MSI installer (`deezer-tui-2.1.0-arm64.msi`)
 - Dedicated transparent Windows Terminal profile (`Deezer TUI`) with high-contrast `Dark Glass` color scheme (`installer/windows-terminal-fragment.json` and `installer/setup-windows-terminal.ps1`), enabled by default on Windows (`bg_transparency: 100`)
 - New Year festive background animation (rising champagne bubbles, twinkling gold/silver stars, and subtle firework bursts) active through December and January 1–15
 - Windows DPAPI (`CurrentUser`) encryption for the stored ARL token in `config.json` (backwards-compatible with existing plaintext configs)
