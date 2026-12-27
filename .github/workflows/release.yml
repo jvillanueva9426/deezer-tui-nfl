@@ -73,9 +73,40 @@ jobs:
             "$h  $($_.Name)"
           } | Set-Content -Encoding utf8 dist\SHA256SUMS.txt
 
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md
+          $inSection = $false
+          $notes = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $lines) {
+            if ($line -match "^## \[$([regex]::Escape($ver))\]") {
+              $inSection = $true
+              continue
+            }
+            if ($inSection -and $line -match "^## \[") {
+              break
+            }
+            if ($inSection) {
+              $notes.Add($line)
+            }
+          }
+          if ($notes.Count -eq 0) {
+            $notes.Add("Release v$ver")
+          }
+          $notes.Add("")
+          $notes.Add("### Descargas / Downloads")
+          $notes.Add("- **Windows x64 (Instalador MSI):** ``deezer-tui-$ver-x64.msi``")
+          $notes.Add("- **Windows x64 (Binario portable):** ``deezer-tui-windows-x86_64.exe``")
+          $notes.Add("- **Checksums SHA-256:** ``SHA256SUMS.txt``")
+          Set-Content -Path release_notes.md -Value $notes -Encoding utf8
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "Deezer TUI ${{ github.ref_name }}"
+          body_path: release_notes.md
           files: |
             dist/*
