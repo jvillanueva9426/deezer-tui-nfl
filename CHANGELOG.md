@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-12-27
+
+### Added
+- Dedicated transparent Windows Terminal profile (`Deezer TUI`) with high-contrast `Dark Glass` color scheme (`installer/windows-terminal-fragment.json` and `installer/setup-windows-terminal.ps1`), enabled by default on Windows (`bg_transparency: 100`)
+- New Year festive background animation (rising champagne bubbles, twinkling gold/silver stars, and subtle firework bursts) active through December and January 1–15
+- Windows DPAPI (`CurrentUser`) encryption for the stored ARL token in `config.json` (backwards-compatible with existing plaintext configs)
+- GitHub Actions CI (`ci.yml`) and automated Release (`release.yml`) workflows for Windows, Linux, and macOS
+
+### Changed
+- Playback and global shortcuts (`n`, `b`, `s`, `r`, `f`, `m`, `Ctrl+C`, `Ctrl+Q`) now work even when Caps Lock is active
+- High-contrast WCAG foreground (`Theme::on_primary`) on bright primary theme highlights and notifications
+- Cover art fetcher now reuses a shared HTTP client with 10s timeout, 5 MiB cap, `spawn_blocking` decoding, and bounded `image_cache` eviction
+- Daemon now handles `Ctrl+C` gracefully and broadcasts snapshots concurrently with per-client timeouts to avoid head-of-line blocking
+- `FavoritesCache` now caps cached playlist details and writes atomically; removed unused `stream-download` dependency
+
+### Fixed
+- Offline downloads (tracks, albums, playlists) now refresh expired `TRACK_TOKEN` values and try Deezer `FALLBACK` tracks instead of failing with `No track available in requested quality`
+- Eliminated Windows `deezer://` URI handler `.cmd` command injection by routing callbacks directly through `deezer-tui --auth-callback` with RAII registry cleanup
+- Fixed reentrant `&mut WindowCtx` UB and `GetMessageW` error loop in the Windows system tray (`tray.rs`), plus balanced `CoInitializeEx`/`CoUninitialize` in Windows audio device monitoring
+- Hardened Windows Named Pipes with owner-only DACL (`D:P(A;;GA;;;OW)`), Unix socket `0o600` permissions, 16 MiB IPC line limit, ARL log redaction, and `self_update` HTTPS/size/repo validation
+- Prevented offline path traversal (`validate_track_id`), ANSI/OSC/BiDi terminal injection on external metadata, UTF-8 byte-slicing panics (`ArlInput`, `media.rs`, `i18n.rs`), `u16` underflows on small terminals, FLAC seek underflow, and `NaN` EQ gain corruption
+
 ## [2.0.0] - 2026-12-19
 
 ### Added
