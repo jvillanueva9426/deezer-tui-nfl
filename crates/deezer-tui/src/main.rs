@@ -69,6 +69,8 @@ fn print_help() {
     println!(
         "      --completions <SHELL> Generate shell completions (bash, zsh, fish, powershell)"
     );
+    #[cfg(windows)]
+    println!("      --no-wt               Run in current terminal instead of Windows Terminal profile");
     println!("  -q, --quit                Stop the daemon");
     println!("  -v, --version             Show version info");
     println!("  -h, --help                Show this help message");
@@ -81,9 +83,10 @@ fn print_version() {
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
-    println!("License: WTFPL");
-    println!("Author:  Tatayoyoh");
-    println!("GitHub:  https://github.com/Tatayoyoh/deezer-tui");
+    println!("License:      WTFPL");
+    println!("Author:       Tatayoyoh");
+    println!("Windows port: jvillanueva9426 (https://github.com/jvillanueva9426/deezer-tui-nfl)");
+    println!("GitHub:       https://github.com/Tatayoyoh/deezer-tui");
 }
 
 fn main() -> Result<()> {
@@ -313,6 +316,11 @@ fn main() -> Result<()> {
             eprintln!("deezer-tui: no daemon running");
             return Ok(());
         }
+    }
+
+    #[cfg(windows)]
+    if maybe_relaunch_in_wt_profile(&args, &config) {
+        return Ok(());
     }
 
     let show_updated = args.iter().any(|a| a == "--updated");
@@ -653,6 +661,167 @@ fn start_with_spawn(show_updated: bool) -> Result<()> {
     })
 }
 
+/// GUID and display name of the dedicated transparent Windows Terminal profile
+/// created by the MSI fragment and `installer/setup-windows-terminal.ps1`.
+#[cfg(windows)]
+const DEEZER_WT_PROFILE_GUID: &str = "{d3e2e700-7010-4b88-9f1a-000000000001}";
+#[cfg(windows)]
+const DEEZER_WT_PROFILE_NAME: &str = "Deezer TUI";
+
+#[cfg(windows)]
+fn is_deezer_wt_profile_id(profile_id: &str) -> bool {
+    profile_id.trim().eq_ignore_ascii_case(DEEZER_WT_PROFILE_GUID)
+}
+
+#[cfg(windows)]
+fn find_wt_exe() -> Option<std::path::PathBuf> {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("wt.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn settings_has_deezer_profile(path: &std::path::Path) -> bool {
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    let lower = content.to_ascii_lowercase();
+    lower.contains(&DEEZER_WT_PROFILE_GUID.to_ascii_lowercase())
+        || content.contains(&format!("\"{DEEZER_WT_PROFILE_NAME}\""))
+}
+
+/// Check whether the `"Deezer TUI"` profile is registered in Windows Terminal
+/// (via MSI fragment or `settings.json`) so we never trigger a "profile not
+/// found" dialog from `wt.exe`.
+#[cfg(windows)]
+fn has_deezer_wt_profile() -> bool {
+    // 1. Machine-wide fragment installed by the MSI.
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        let fragment = std::path::PathBuf::from(program_data)
+            .join("Microsoft")
+            .join("Windows Terminal")
+            .join("Fragments")
+            .join("DeezerTUI")
+            .join("deezer-tui.json");
+        if fragment.is_file() {
+            return true;
+        }
+    }
+
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let local = std::path::PathBuf::from(&local_app_data);
+
+        // 2. Per-user fragment.
+        let user_fragment = local
+            .join("Microsoft")
+            .join("Windows Terminal")
+            .join("Fragments")
+            .join("DeezerTUI")
+            .join("deezer-tui.json");
+        if user_fragment.is_file() {
+            return true;
+        }
+
+        // 3. Packaged Windows Terminal settings.json (Stable / Preview).
+        let packages_dir = local.join("Packages");
+        if let Ok(entries) = fs::read_dir(packages_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name
+                    .to_string_lossy()
+                    .starts_with("Microsoft.WindowsTerminal")
+                {
+                    let settings = entry.path().join("LocalState").join("settings.json");
+                    if settings_has_deezer_profile(&settings) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 4. Unpackaged Windows Terminal settings.json.
+        let unpackaged = local
+            .join("Microsoft")
+            .join("Windows Terminal")
+            .join("settings.json");
+        if settings_has_deezer_profile(&unpackaged) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// On Windows, when `deezer-tui` is launched interactively from a regular
+/// terminal (PowerShell, CMD, or another Windows Terminal profile), relaunch
+/// inside Windows Terminal's dedicated transparent `"Deezer TUI"` profile so
+/// Dark Glass + Acrylic transparency activates just like the Start Menu and
+/// Desktop shortcuts.
+///
+/// Returns `true` if `wt.exe` was spawned and the current process should exit.
+#[cfg(windows)]
+fn maybe_relaunch_in_wt_profile(args: &[String], config: &deezer_core::Config) -> bool {
+    use std::process::{Command as ProcessCommand, Stdio};
+
+    if args.iter().any(|a| a == "--in-profile" || a == "--no-wt")
+        || std::env::var_os("DEEZER_TUI_NO_WT").is_some()
+        || std::env::var_os("SSH_CONNECTION").is_some()
+        || std::env::var_os("SSH_TTY").is_some()
+    {
+        return false;
+    }
+
+    if config.bg_transparency < 50 {
+        return false;
+    }
+
+    if std::env::var("WT_PROFILE_ID")
+        .is_ok_and(|id| is_deezer_wt_profile_id(&id))
+    {
+        return false;
+    }
+
+    let Some(wt_exe) = find_wt_exe() else {
+        return false;
+    };
+
+    if !has_deezer_wt_profile() {
+        return false;
+    }
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+
+    let mut cmd = ProcessCommand::new(&wt_exe);
+    cmd.args(["-p", DEEZER_WT_PROFILE_NAME, "--"])
+        .arg(&current_exe)
+        .arg("--in-profile");
+    if args.iter().any(|a| a == "--updated") {
+        cmd.arg("--updated");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    cmd.spawn().is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,5 +834,19 @@ mod tests {
         assert_eq!(format_time(60), "01:00");
         assert_eq!(format_time(65), "01:05");
         assert_eq!(format_time(3600), "60:00");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_is_deezer_wt_profile_id() {
+        assert!(is_deezer_wt_profile_id(
+            "{d3e2e700-7010-4b88-9f1a-000000000001}"
+        ));
+        assert!(is_deezer_wt_profile_id(
+            "{D3E2E700-7010-4B88-9F1A-000000000001}"
+        ));
+        assert!(!is_deezer_wt_profile_id(
+            "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}"
+        ));
     }
 }

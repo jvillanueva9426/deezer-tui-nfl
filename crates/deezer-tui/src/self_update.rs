@@ -33,8 +33,14 @@ pub fn enabled(skip_update_check: bool) -> bool {
 fn installed_by_package_manager(exe: &Path) -> bool {
     #[cfg(windows)]
     {
+        // Only treat Windows package managers (Scoop, Chocolatey, Store/WindowsApps)
+        // as externally managed. Our own MSI installs to `C:\Program Files\Deezer TUI\`
+        // and supports in-app updates via UAC elevation.
         let exe_lower = exe.to_string_lossy().to_ascii_lowercase();
-        if exe_lower.contains("\\program files\\") || exe_lower.contains("\\program files (x86)\\") {
+        if exe_lower.contains("\\windowsapps\\")
+            || exe_lower.contains("\\scoop\\apps\\")
+            || exe_lower.contains("\\programdata\\chocolatey\\")
+        {
             return true;
         }
     }
@@ -208,7 +214,20 @@ pub async fn install(download_url: &str) -> Result<PathBuf> {
         result.map(|()| current_exe)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // The binary's directory requires administrator rights (e.g.
+        // `C:\Program Files\Deezer TUI\`): stage the download in a private
+        // temp directory and swap it into place with a UAC-elevated helper.
+        let private_dir = private_temp_dir()?;
+        let result = write_new_file(&private_dir, &bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|staged| windows_elevated_install(&staged, &current_exe));
+        let _ = std::fs::remove_dir_all(&private_dir);
+        result.map(|()| current_exe)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     anyhow::bail!(
         "Cannot write to {} (check directory permissions)",
         exe_dir.display()
@@ -252,7 +271,7 @@ fn write_new_file(dir: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// A fresh directory only the current user can enter.
-#[cfg(all(feature = "self-update", any(unix, test)))]
+#[cfg(all(feature = "self-update", any(unix, windows, test)))]
 fn private_temp_dir() -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(unique_name());
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -298,6 +317,97 @@ fn sudo_install(staged: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Swap `staged` into `target` using an elevated PowerShell helper via
+/// `ShellExecuteExW` (`runas` verb, which triggers the native Windows UAC prompt).
+#[cfg(all(feature = "self-update", windows))]
+fn windows_elevated_install(staged: &Path, target: &Path) -> Result<()> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let ps_quote = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $src = '{}'; \
+         $dst = '{}'; \
+         $old = \"$dst.old\"; \
+         if (Test-Path -LiteralPath $old) {{ Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }}; \
+         Move-Item -LiteralPath $dst -Destination $old -Force; \
+         try {{ Move-Item -LiteralPath $src -Destination $dst -Force }} \
+         catch {{ Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction SilentlyContinue; throw }}",
+        ps_quote(staged),
+        ps_quote(target),
+    );
+
+    // Encode as UTF-16LE base64 for PowerShell's `-EncodedCommand` so paths
+    // with spaces or special characters are passed unambiguously.
+    let utf16_bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let encoded = base64_encode(&utf16_bytes);
+    let params = format!("-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}");
+    let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: w!("powershell.exe"),
+        lpParameters: PCWSTR(params_wide.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+
+    unsafe {
+        ShellExecuteExW(&mut sei).map_err(|e| {
+            anyhow::anyhow!("Administrator permission is required to update {}: {e}", target.display())
+        })?;
+        let h_proc = sei.hProcess;
+        if h_proc.is_invalid() {
+            anyhow::bail!("Elevated update process did not return a handle");
+        }
+        WaitForSingleObject(h_proc, INFINITE);
+        let mut exit_code = 1u32;
+        let got_code = GetExitCodeProcess(h_proc, &mut exit_code).is_ok();
+        let _ = CloseHandle(h_proc);
+        if !got_code || exit_code != 0 {
+            anyhow::bail!("Elevated update failed (exit code: {exit_code})");
+        }
+    }
+
+    Ok(())
+}
+
+/// Minimal standard Base64 encoder for PowerShell `-EncodedCommand` (avoids
+/// adding a crate dependency to `deezer-tui`).
+#[cfg(all(feature = "self-update", windows))]
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +428,15 @@ mod tests {
             "/usr/binaries/deezer-tui",
         ] {
             assert!(!installed_by_package_manager(Path::new(exe)), "{exe}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(!installed_by_package_manager(Path::new(
+                r"C:\Program Files\Deezer TUI\deezer-tui.exe"
+            )));
+            assert!(installed_by_package_manager(Path::new(
+                r"C:\Users\me\scoop\apps\deezer-tui\current\deezer-tui.exe"
+            )));
         }
     }
 

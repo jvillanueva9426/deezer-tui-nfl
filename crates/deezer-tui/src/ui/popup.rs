@@ -828,7 +828,8 @@ fn draw_info_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
     let os = std::env::consts::OS;
 
     let github_url = "https://github.com/Tatayoyoh/deezer-tui";
-    let changelog_url = "https://github.com/Tatayoyoh/deezer-tui/blob/main/CHANGELOG.md";
+    let windows_port_url = "https://github.com/jvillanueva9426/deezer-tui-nfl";
+    let changelog_url = "https://github.com/jvillanueva9426/deezer-tui-nfl/blob/main/CHANGELOG.md";
     let license_url = "https://en.wikipedia.org/wiki/WTFPL";
 
     let link_style = Style::default()
@@ -840,10 +841,15 @@ fn draw_info_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
 
     // (label, value, link). A link is printed whole: terminals find URLs in
     // the text on screen, so a truncated one opens a page that doesn't exist.
-    let rows: [(&str, String, Option<&str>); 6] = [
+    let rows: [(&str, String, Option<&str>); 7] = [
         (s.about_version, version.to_string(), None),
         (s.about_architecture, format!("{os}/{arch}"), None),
         (s.about_author, "Tatayoyoh".to_string(), None),
+        (
+            s.about_windows_port,
+            "jvillanueva9426".to_string(),
+            Some(windows_port_url),
+        ),
         (s.about_github, String::new(), Some(github_url)),
         (s.about_changelog, String::new(), Some(changelog_url)),
         (s.about_license, "WTFPL".to_string(), Some(license_url)),

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.1] - 2026-12-31
+
+### Added
+- Automatic relaunch into the dedicated transparent Windows Terminal profile (`Deezer TUI`) when invoking `deezer-tui` from any terminal (PowerShell, CMD, or another Windows Terminal profile), matching Start Menu and Desktop shortcuts; pass `--no-wt` (or set `DEEZER_TUI_NO_WT`) to stay in the current terminal
+- Full Windows in-app self-updater against `jvillanueva9426/deezer-tui-nfl` releases: update notifications now work for MSI installs under `C:\Program Files\Deezer TUI\`, install directly via native Windows UAC elevation, and automatically restart into the updated version
+- Windows port attribution (`jvillanueva9426` and repository link) in the About modal and `deezer-tui --version`
+
 ## [2.1.0] - 2026-12-27
 
 ### Added

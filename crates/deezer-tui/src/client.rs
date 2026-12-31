@@ -2700,7 +2700,22 @@ impl Client {
                                     eprintln!("{}", t().update_restart_manually);
                                 }
 
-                                #[cfg(not(unix))]
+                                #[cfg(windows)]
+                                {
+                                    // Clear WT_PROFILE_ID so the updated binary opens a fresh
+                                    // transparent Windows Terminal window when `wt.exe` is
+                                    // available, or inherits the console otherwise.
+                                    if std::process::Command::new(&binary_path)
+                                        .arg("--updated")
+                                        .env_remove("WT_PROFILE_ID")
+                                        .spawn()
+                                        .is_err()
+                                    {
+                                        eprintln!("{}", t().update_restart_manually);
+                                    }
+                                }
+
+                                #[cfg(not(any(unix, windows)))]
                                 {
                                     eprintln!("{}", t().update_restart_manually);
                                     let _ = binary_path;
